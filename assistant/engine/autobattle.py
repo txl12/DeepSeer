@@ -137,19 +137,33 @@ def decision(msg, result):
     return plan
 
 
+def event_for(received, msg, result):
+    plan = decision(msg, result)
+    data = dict(at=received, worker=os.getpid(), plan=plan, end=result.get('type') == 'end'
+                or msg.get('type') == 'source_lost')
+    if result.get('phase') == 'fight' and result.get('top') and result['top'][0]['action_type'] in ('item', 'pass'):
+        for candidate in result['top'][1:]:
+            if candidate['action_type'] in ('skill', 'switch'):
+                alternative = decision(msg, dict(result, top=[candidate]))
+                if alternative:
+                    data['alternative'] = alternative
+                    break
+        data['reason'] = '首选是道具或空过，预设未配置；无可执行备选时请手动操作'
+    elif not plan and result:
+        missing = msg.get('battle', {}).get('_live', {}).get('missing', [])
+        data['reason'] = result.get('status') or ('未通过校验 ' + '、'.join(missing)).strip()
+    return data
+
+
 def publish(received, msg, result):
     # A single replaceable event, with no raw snapshot or history.
     try:
         if not (HOME / 'listening').is_file():
             return
         try:
-            plan = decision(msg, result)
+            data = event_for(received, msg, result)
         except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-            plan = None
-        data = dict(at=received, worker=os.getpid(), plan=plan, end=result.get('type') == 'end'
-                    or msg.get('type') == 'source_lost')
-        if not plan and result:
-            data['reason'] = result.get('status') or '未通过动作或快照校验'
+            data = dict(at=received, worker=os.getpid(), plan=None, end=False, reason='快照字段不完整')
         temp = HOME / f'{os.getpid()}.tmp'
         temp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         temp.replace(EVENT)

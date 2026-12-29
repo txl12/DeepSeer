@@ -261,11 +261,16 @@ def run(desktop, profile, live, auto=False):
             auto = False
             hwnd = None
             print('对局结束或数据中断，已停止')
-        elif event.get('reason'):
+        plan = event.get('plan')
+        if profile.get('preset') and event.get('alternative'):
+            plan = event['alternative']
+            print('预设不使用道具或空过，采用模型备选')
+        elif profile.get('preset') and plan and plan['keys'][0].split(':')[0] in ('item', 'pass'):
+            plan = None
+        if not plan and event.get('reason'):
             print('跳过', event['reason'])
-        if not event.get('plan') or event['at'] < armed:
+        if not plan or event['at'] < armed:
             continue
-        plan = event['plan']
         if auto:
             target, size = desktop.window()
             if not target or size[0] != '赛尔号' or size[2:] != [1600, 900]:
@@ -291,7 +296,7 @@ def run(desktop, profile, live, auto=False):
             timeout = PANEL_TIMEOUT if profile.get('preset') and current[1] == 'battle' else MAX_AGE
             return still_valid(desktop, (hwnd, profile['window']), event, timeout)
         try:
-            if execute(event, profile, desktop, hwnd, seen, valid):
+            if execute(dict(event, plan=plan), profile, desktop, hwnd, seen, valid):
                 print('已发送点击，等待游戏结算')
         except RuntimeError as error:
             hwnd = None

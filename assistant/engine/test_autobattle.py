@@ -20,6 +20,17 @@ def fight(kind='skill', phase='fight', **fields):
 
 
 class AdviceTests(unittest.TestCase):
+    def test_alternative_must_be_recommended_and_legal(self):
+        msg, result = fight('item', item_id=21)
+        skill = dict(action_type='skill', skill_id=12)
+        result['top'].append(skill)
+        result['legal'] = [*result['legal'], skill]
+        self.assertNotIn('alternative', bridge.event_for(1, msg, result))
+        msg['battle']['_live']['legal_actions'].append(skill)
+        data = bridge.event_for(1, msg, result)
+        self.assertEqual(data['plan']['keys'], ['item:21'])
+        self.assertEqual(data['alternative']['keys'][-1], 'slot:2')
+
     def test_group_selection(self):
         rows = [dict(pet_id=i, catch_time=i+100, slot=i, banned=False) for i in range(1, 7)]
         for phase, count in [('ban', 3), ('lineup', 5)]:

@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from controller import BlockedInput, Desktop, F8, F9, Halt, Pilot
+from controller import SettlementProgress, BlockedInput, Desktop, F8, F9, Halt, Pilot
 from test_autobattle import FakeDesktop, draft, fight
 
 
@@ -236,25 +236,31 @@ class Screens(unittest.TestCase):
             self.addCleanup(context.stop)
 
     def test_settle_two_distinct_pages_once_each(self):
-        sent = set()
-        step = lambda: self.d.settle_once(Mock(), Mock(), 'player', sent)
-        self.result_panel.return_value = (1267, 833)
-        self.assertFalse(step())
-        self.assertFalse(step())
-        self.result_dialog.return_value = (799, 609)
-        self.assertFalse(step())
-        self.assertFalse(step())
-        self.assertEqual([c.args[0] for c in self.d.tap.call_args_list], [(1267, 833), (799, 609)])
-        self.competitive.return_value = self.practice_banner.return_value = True
-        self.assertTrue(step())
-        self.ranked_button.return_value = True
-        with self.assertRaises(BlockedInput):
-            step()
+        sent = SettlementProgress()
+        clock = 100.0
+        self.clock = patch('controller.time.perf_counter', side_effect=lambda: clock)
+        with self.clock:
+            step = lambda: self.d.settle_once(Mock(), Mock(), 'player', sent)
+            self.result_panel.return_value = (1267, 833)
+            self.assertFalse(step())
+            self.assertFalse(step())
+            self.result_panel.return_value = None
+            self.result_dialog.return_value = (799, 609)
+            self.assertFalse(step())
+            self.assertFalse(step())
+            self.assertEqual([c.args[0] for c in self.d.tap.call_args_list], [(1267, 833), (799, 609)])
+            self.assertEqual(sent.acknowledged, {'战斗结果'})
+            self.competitive.return_value = self.practice_banner.return_value = True
+            self.assertTrue(step())
+            self.assertEqual(sent.acknowledged, {'战斗结果', '结算提示'})
+            self.ranked_button.return_value = True
+            with self.assertRaises(BlockedInput):
+                step()
 
     def test_unstable_pages_never_click(self):
         for other in (None, (902, 751)):
             self.result_panel.side_effect = [(1267, 833), other]
-            self.assertFalse(self.d.settle_once(Mock(), Mock(), 'player', set()))
+            self.assertFalse(self.d.settle_once(Mock(), Mock(), 'player', SettlementProgress()))
         self.d.tap.assert_not_called()
 
     def test_button_changes_between_reads(self):

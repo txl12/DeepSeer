@@ -31,6 +31,37 @@ class MouseBusy(BlockedInput):
         super().__init__(f'鼠标暂忙：{cause}（{"已发送" if sent else "未发送"}）')
 
 
+# The sequence is scoped to one recorder-confirmed result, never to an
+# arbitrary generic modal. Later verified screens retire earlier ones.
+SETTLE_PAGES = ('战斗结果', '结算提示', '练习赛大厅')
+SETTLE_RETRY_AFTER = 1.2
+
+
+def same_button(first, second):
+    return max(abs(a - b) for a, b in zip(first, second)) <= 5
+
+
+class SettlementProgress:
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.stage = -1
+        self.attempts = {}
+        self.acknowledged = set()
+
+    def advance(self, page, note):
+        stage = SETTLE_PAGES.index(page)
+        if stage < self.stage:
+            return False
+        self.stage = stage
+        for prior in SETTLE_PAGES[:stage]:
+            if prior in self.attempts and prior not in self.acknowledged:
+                self.acknowledged.add(prior)
+                note(f'{prior}已由后续页面确认通过')
+        return True
+
+
 class Pilot:
     def __init__(self, root, queue_match=False, *, desktop=None, threaded=True, pp_caps=None,
                  pet_names=None, move_names=None):
@@ -72,7 +103,7 @@ class Pilot:
         self.queued_until = 0
         self.settle_until = 0
         self.winner = None
-        self.settled_pages = set()
+        self.settled_pages = SettlementProgress()
         self.pp_caps = pp_caps
         self.started = False
         self.session = None
@@ -970,9 +1001,9 @@ class Desktop:
             raise Halt()
         self.press(bound, xy, guard, claim, swipe)
 
-    def settle_once(self, guard, note, winner, sent):
-        # The game fades to black between the team screen and lobby dialog.
-        # Each page has its own evidence and may be acknowledged only once.
+    def settle_once(self, guard, note, winner, progress):
+        if winner not in ('player', 'enemy', 'draw'):
+            raise BlockedInput('结算胜负未核实')
         previous = None
         for _ in range(2):
             image = self.frame(guard)
@@ -980,27 +1011,55 @@ class Desktop:
             if competitive(rgb):
                 if ranked_button(rgb):
                     raise BlockedInput('出现排位按钮，停止续局')
-                if practice_banner(rgb):
-                    return True  # queue_once repeats the full menu checks.
-            page, xy = '战斗结果', None
-            if not sent:
-                xy = result_panel(self.view, image, rgb, winner)
-            if not xy and '结算提示' not in sent:
-                page = '结算提示'
-                xy = result_dialog(self.view, image, rgb, winner)
+                page = SETTLE_PAGES[2] if practice_banner(rgb) else None
+                xy = None
+            else:
+                # Re-read even previously sent pages; sending DOWN is not an
+                # acknowledgement. Ambiguous screens never authorize input.
+                panel = result_panel(self.view, image, rgb, winner)
+                dialog = result_dialog(self.view, image, rgb, winner)
+                if bool(panel) == bool(dialog):
+                    page = xy = None
+                elif panel:
+                    page, xy = SETTLE_PAGES[0], panel
+                else:
+                    page, xy = SETTLE_PAGES[1], dialog
             guard()
-            if not xy:
+            if not page:
                 time.sleep(.20)
                 return False
             if previous:
                 name, pos = previous
-                if name != page or max(abs(a-b) for a, b in zip(pos, xy)) > 5:
+                if name != page or (xy is not None and not same_button(pos, xy)):
                     return False
-                self.tap(xy, guard, lambda: sent.add(page))
-                note(f'已点击{page}，等待练习赛大厅')
+                if not progress.advance(page, note):
+                    return False  # Page already retired; never press it again.
+                if xy is None:
+                    return True  # Both frames verified lobby; queue rechecks OCR.
+                attempt = progress.attempts.get(page)
+                if attempt:
+                    old_winner, old_xy, sent_at, count = attempt
+                    if (old_winner != winner or not same_button(old_xy, xy)
+                            or not same_button(old_xy, pos)):
+                        raise BlockedInput(f'{page}仍在，但胜负或按钮位置不一致；请手动处理')
+                    if time.perf_counter() - sent_at < SETTLE_RETRY_AFTER:
+                        return False
+                    if count >= 2:
+                        raise BlockedInput(f'{page}两次发送后仍未通过；请手动确认后按 F8')
+                else:
+                    count = 0
+
+                def claim():
+                    # Keep the first verified center even if OCR jitters slightly.
+                    first_xy = attempt[1] if attempt else xy
+                    progress.attempts[page] = (winner, first_xy, time.perf_counter(), count + 1)
+
+                self.tap(xy, guard, claim)
+                note(f'{page}已发送第 {count + 1} 次点击（客户区 {xy}），尚待后续页面确认')
                 return False
             previous = page, xy
             time.sleep(.22)
+
 
     def practice_text(self, image):
         # Separate the bright label from the much darker countdown ribbon.

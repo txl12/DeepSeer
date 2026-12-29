@@ -28,8 +28,9 @@ if "%DEEPSEER_AUTOPLAY%"=="practice-loop" (
 )
 echo See .autobattle\sports.log for receipts.
 if not exist ".autobattle" mkdir ".autobattle"
-> ".autobattle\run-once" echo %DEEPSEER_AUTOPLAY%
-if errorlevel 1 exit /b 1
+rem Echo preserves findstr's no-instance status. Verify the file itself.
+> ".autobattle\run-once" echo %DEEPSEER_AUTOPLAY%|| exit /b 1
+findstr /X /L /C:"%DEEPSEER_AUTOPLAY%" ".autobattle\run-once" >nul || exit /b 1
 start "" /wait "%~dp0app\SeerAssistant.exe"
 if exist ".autobattle\run-once" del ".autobattle\run-once"
 exit /b

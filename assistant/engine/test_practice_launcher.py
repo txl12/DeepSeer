@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -56,6 +57,22 @@ class PracticeLauncher(unittest.TestCase):
             self.assertIsNone(start_auto(args))
             self.assertTrue(self.request.exists())
         self.pilot.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows cmd semantics')
+    def test_no_existing_process_does_not_abort_before_start(self):
+        # Reproduce findstr's "no prior instance" exit code. Run only the
+        # request-writing section in an isolated directory, never the GUI.
+        base = Path(__file__).resolve().parents[1]
+        cmd = (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii')
+        snippet = cmd[cmd.index('echo See .autobattle'):cmd.index('start "" /wait')]
+        batch = self.root / 'flag-test.cmd'
+        batch.write_text('@echo off\nset DEEPSEER_AUTOPLAY=practice-loop\n'
+                         'cmd /d /c exit 1\n' + snippet + 'echo reached-stub\nexit /b 0\n',
+                         encoding='ascii')
+        result = subprocess.run([os.environ['COMSPEC'], '/d', '/c', batch.name],
+                                cwd=self.root, capture_output=True, timeout=5)
+        self.assertIn(b'reached-stub', result.stdout)
+        self.assertEqual(take_request(self.request), 'practice-loop')
 
     def test_batch_entries_are_explicit_and_reject_unknown_modes_before_start(self):
         # Inspect text only. Neither launcher may be executed by these tests.

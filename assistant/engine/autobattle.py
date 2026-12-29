@@ -398,7 +398,7 @@ def receipt(plan, msg):
     return '结算动作不同' if executed else None
 
 
-QUEUE_MODES = {'sports': False, 'sports-match': 'sports-match', 'panel': 'panel',
+QUEUE_MODES = {'sports': False, 'sports-match': 'sports-match', 'panel': 'panel', 'practice-panel': 'practice-panel',
                'practice-match': 'practice-match', 'practice-loop': 'practice-loop'}
 
 
@@ -428,7 +428,7 @@ def start_auto(args, *, pp_caps=None, catalog=None):
     if not mode:
         return None
     from controller import Pilot
-    if mode == 'panel' and catalog is not None:
-        return Pilot(root, queue_match='panel', pp_caps=pp_caps,
+    if mode in ('panel', 'practice-panel') and catalog is not None:
+        return Pilot(root, queue_match=mode, pp_caps=pp_caps,
                      pet_names=catalog.names, move_names=catalog.moves)
     return Pilot(root, queue_match=QUEUE_MODES[mode], pp_caps=pp_caps)

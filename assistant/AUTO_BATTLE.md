@@ -74,3 +74,10 @@ foreach ($name in 'advise','autobattle','controller','vision','policy','reviewer
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
 Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Watch-Window.cmd,assistant\AUTO_BATTLE.md -Destination $package
 ```
+## 2026-12-30: 焦点恢复与练习赛专用面板
+
+- `Control-Panel.cmd`：同以前，默认两个开关都关闭，首局手动开始。
+- `Practice-Panel.cmd`：明确选择练习赛专用测试，两开关默认打开，仅通过核实练习赛大厅触发匹配；未收到本次匹配回执的对局不会接管。
+- 游戏窗口失焦或尺寸变化：立刻撤销未发送动作，保留原窗口和已发送回执；原 HWND、标题、类名、1600×900 恢复且稳定 250ms 后自动恢复，只使用恢复后收到的新建议，不重放旧点击。
+- 用户按 F9 或在面板手动暂停、异常暂停：保持暂停，只有原窗口中的新的 F8 才恢复。错误窗口不接管，用户仍可随时关闭自动出招或自动下一局。
+- 回归：166 项测试通过（新增 7 项焦点/练习面板测试）；真实练习赛输入/结算仍需运行验证。

@@ -8,6 +8,7 @@ if /I "%~1"=="loop" set "DEEPSEER_AUTOPLAY=practice-loop"
 if /I "%~1"=="ranked" set "DEEPSEER_AUTOPLAY=sports-match"
 if /I "%~1"=="watch" set "DEEPSEER_AUTOPLAY=sports"
 if /I "%~1"=="panel" set "DEEPSEER_AUTOPLAY=panel"
+if /I "%~1"=="practice-panel" set "DEEPSEER_AUTOPLAY=practice-panel"
 if not defined DEEPSEER_AUTOPLAY goto usage
 cd /d "%~dp0" || exit /b 1
 title DeepSeer - AutoBattle 1600x900
@@ -16,6 +17,10 @@ if not exist "runtime\python.exe" goto missing
 if not exist "app\SeerAssistant.exe" goto missing
 if not exist "engine\controller.py" goto missing
 if "%DEEPSEER_AUTOPLAY%"=="panel" (
+    if not exist "engine\control_panel.py" goto missing
+    if not exist "engine\panel_info.py" goto missing
+)
+if "%DEEPSEER_AUTOPLAY%"=="practice-panel" (
     if not exist "engine\control_panel.py" goto missing
     if not exist "engine\panel_info.py" goto missing
 )
@@ -30,6 +35,8 @@ if "%DEEPSEER_AUTOPLAY%"=="practice-loop" (
     echo Practice matches only. F9 pauses. F8 resumes in the same window.
 ) else if "%DEEPSEER_AUTOPLAY%"=="panel" (
     echo Manual first match. Both controls start off. F9 pauses, F8 resumes.
+) else if "%DEEPSEER_AUTOPLAY%"=="practice-panel" (
+    echo Practice only. Both controls ON; F9 pauses; returning to same game auto-resumes focus loss.
 ) else (
     echo %DEEPSEER_AUTOPLAY%, one game only. F9 pauses. F8 resumes on new advice.
 )
@@ -42,7 +49,7 @@ start "" /wait "%~dp0app\SeerAssistant.exe"
 if exist ".autobattle\run-once" del ".autobattle\run-once"
 exit /b
 :usage
-echo Usage: AutoBattle-1600.cmd [panel ^| practice ^| loop ^| watch ^| ranked]
+echo Usage: AutoBattle-1600.cmd [panel ^| practice-panel ^| practice ^| loop ^| watch ^| ranked]
 exit /b 2
 :missing
 echo Place this launcher in the patched DeepSeer release folder.

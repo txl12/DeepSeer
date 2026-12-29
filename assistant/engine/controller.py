@@ -13,6 +13,7 @@ from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board
 
 F8, F9 = 0x77, 0x78
 ROUND_POLL = .32
+FOCUS_STABLE = .25
 
 
 class Halt(Exception):
@@ -40,11 +41,14 @@ class Pilot:
         self.status = ''
         self.bound = None
         self.paused = False
-        self.panel_mode = queue_match == 'panel'
+        self.focus_suspended = False
+        self.focus_since = None
+        self.practice_panel = queue_match == 'practice-panel'
+        self.panel_mode = queue_match in ('panel', 'practice-panel')
         self.loop = queue_match == 'practice-loop' or self.panel_mode
-        self.auto_play = not self.panel_mode
-        self.auto_next = queue_match == 'practice-loop'
-        self.queue_match = False if self.panel_mode else 'practice-match' if self.loop else queue_match
+        self.auto_play = queue_match != 'panel'
+        self.auto_next = queue_match in ('practice-loop', 'practice-panel')
+        self.queue_match = False if queue_match == 'panel' else 'practice-match' if self.loop else queue_match
         self.play_after = 0
         self.next_after = 0
         self.menu_epoch = 0
@@ -69,7 +73,8 @@ class Pilot:
         self.desk.sample_round = self.sync.sample
         mode = ('连续练习赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
-        self.note('只显示建议，首局请手动开始' if self.panel_mode else '助手已就绪，使用鼠标点击，等待' + mode)
+        self.note('练习赛专用自动面板，等待游戏窗口' if self.practice_panel else
+                  '只显示建议，首局请手动开始' if self.panel_mode else '助手已就绪，使用鼠标点击，等待' + mode)
         self.thread = None
         if threaded:
             self.thread = threading.Thread(target=self.run, daemon=True, name='DeepSeer input')
@@ -102,7 +107,9 @@ class Pilot:
                 self.auto_next = bool(next_game)
                 self.menu_epoch += 1
                 # Do not forget a matching click that already went out.
-                self.queue_match = False
+                self.queue_match = ('practice-match' if self.practice_panel and self.auto_next
+                                    and not self.started and not self.session and not self.finished
+                                    and not self.queued_until else False)
                 self.settle_until = 0
                 if not self.paused:
                     self.note('本局结束后仅续练习赛' if next_game else '自动下一局已关')
@@ -166,13 +173,40 @@ class Pilot:
             self.cancel()
 
     def pause(self, reason):
-        if reason == 'F9':
-            self.resume_held = self.desk.down(F8)
+        # Manual pause or error is latched. Regaining focus cannot clear it.
+        self.resume_held = self.desk.down(F8)
+        self.focus_suspended = False
+        self.focus_since = None
         self.paused = True
         if not self.loop:
             self.queue_match = False
         self.cancel()
         self.note('暂停 · ' + reason)
+
+    def suspend_focus(self):
+        # Temporary interruption only. Revoke pending input immediately; keep
+        # the original HWND, sent receipts and session/queue ownership.
+        if self.paused:
+            return
+        self.paused = True
+        self.focus_suspended = True
+        self.focus_since = None
+        self.resume_held = self.desk.down(F8)
+        self.cancel()
+        self.note('临时暂停 · 游戏失焦或尺寸改变，返回原窗口后自动恢复')
+
+    def resume(self, current, *, manual=False):
+        # Only fresh inference acquired after this boundary may dispatch.
+        self.cancel()
+        self.play_after = time.perf_counter()
+        self.focus_suspended = False
+        self.focus_since = None
+        self.paused = False
+        self.bound = current
+        if manual and self.settle_until:
+            self.settle_until = time.perf_counter() + 45
+        prefix = '已恢复' if manual else '原游戏窗口已恢复'
+        self.note(prefix + ('，等待新建议' if self.auto_play else '，仅显示建议'))
 
     def close(self):
         self.stop.set()
@@ -260,7 +294,9 @@ class Pilot:
             self.settle_until = 0
             self.note('本局已结束，等待手动开局' if not self.paused else '暂停 · 本局已结束')
             return
-        if self.paused:
+        if self.focus_suspended:
+            self.note(f'临时暂停 · 练习赛第 {len(self.finished)} 局已结算，返回原窗口后自动恢复')
+        elif self.paused:
             self.note(f'暂停 · 练习赛第 {len(self.finished)} 局已结算，保持暂停，按 F8 恢复')
         else:
             self.note(f'练习赛第 {len(self.finished)} 局已结算，等待结果画面')
@@ -303,7 +339,7 @@ class Pilot:
                 self.note('缺少局号，连续练习已停止')
             return
         if self.loop and self.session is None:
-            manual = self.panel_mode and not self.queued_until
+            manual = self.panel_mode and not self.practice_panel and not self.queued_until
             if not manual and (not self.queued_until or received > self.queued_until):
                 self.stop.set()
                 self.note('未核实本次练习赛匹配，连续练习已停止')
@@ -355,7 +391,7 @@ class Pilot:
             self.pause('F9')
             raise Halt()
         if self.bound != self.desk.window():
-            self.pause('游戏失焦或尺寸改变')
+            self.suspend_focus()
             raise Halt()
 
     def guard(self, job=None):
@@ -456,22 +492,25 @@ class Pilot:
             self.pause('F9')
             return
         if self.paused:
-            resume = self.desk.down(F8)
-            if not resume:
+            request = self.desk.down(F8)
+            if not request:
                 self.resume_held = False
-            elif not self.resume_held:
+            manual = request and not self.resume_held
+            if self.focus_suspended or manual:
                 current = self.desk.target()
-                if current:
-                    if (self.started or self.loop) and self.bound and current != self.bound:
-                        self.note('窗口已更换，不能在本局切换句柄')
-                        return
-                    self.paused = False
-                    self.bound = current
-                    if self.panel_mode:
-                        self.play_after = time.perf_counter()
-                    if self.settle_until:
-                        self.settle_until = time.perf_counter() + 45
-                    self.note('已恢复连续练习' if self.auto_next else '已恢复，等待下一条建议')
+                if not current or (self.bound and current != self.bound):
+                    self.focus_since = None
+                    if manual and current:
+                        self.note('窗口已改变，不会接管其他窗口')
+                    return
+                if manual:
+                    self.resume(current, manual=True)
+                elif self.focus_suspended:
+                    now = time.perf_counter()
+                    if self.focus_since is None:
+                        self.focus_since = now
+                    elif now - self.focus_since >= FOCUS_STABLE:
+                        self.resume(current)
             return
         if not self.bound:
             self.bound = self.desk.target()
@@ -479,7 +518,7 @@ class Pilot:
                 return
         if self.desk.window() != self.bound:
             if self.started or self.loop:
-                self.pause('游戏失焦或尺寸改变')
+                self.suspend_focus()
             else:
                 self.bound = None
             return

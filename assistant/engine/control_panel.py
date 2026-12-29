@@ -12,7 +12,7 @@ def lines(pilot):
     """Read-only. No UI calls on the inference or mouse threads."""
     if pilot.stop.is_set():
         return ('已停止 · 请重启面板', '', '', '', pilot.status)
-    state = '已暂停' if pilot.paused else (
+    state = ('等待原游戏窗口' if pilot.focus_suspended else '已暂停') if pilot.paused else (
         '自动出招' if pilot.auto_play else '仅看建议')
     if not pilot.paused and pilot.auto_next:
         state += ' · 自动续局'
@@ -79,7 +79,7 @@ def show(pilot, *, preview=False, timeout_ms=0):
             if send(controls[ident], 0xF0, 0, 0) != checked:
                 send(controls[ident], 0xF1, checked, 0)  # BM_SETCHECK
             enable(controls[ident], not stopped)
-        enable(controls[PAUSE], not stopped and (preview or not pilot.paused))
+        enable(controls[PAUSE], not stopped and (preview or not pilot.paused or pilot.focus_suspended))
 
     @callback
     def proc(window, message, arg, param):
@@ -189,7 +189,7 @@ class Preview:
     def __init__(self):
         from types import SimpleNamespace
         self.stop = threading.Event()
-        self.paused = self.auto_play = self.auto_next = False
+        self.paused = self.auto_play = self.auto_next = self.focus_suspended = False
         self.sync = SimpleNamespace(data=3, gap='')
         self.info = ('我方 星羽 420/650   对方 岩甲 380/700',
                      '1 风刃 PP8   2 迅击 PP4   3 星芒 PP2\n4 守护 PP5   5 回响 PP0',

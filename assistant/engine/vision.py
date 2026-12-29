@@ -38,6 +38,23 @@ def practice_banner(rgb):
                for side in ((1319, 1325, 1333, 1340), (1456, 1468, 1478)))
 
 
+def practice_label(lines):
+    """Check the entire button crop, in addition to its practice-only ribbon."""
+    raw = unicodedata.normalize('NFKC', ''.join(t for t, _ in lines))
+    # Only whitespace may be discarded. Extra text, price symbols, questions
+    # and damaged countdowns must fail even if the full label is present.
+    text = ''.join(raw.split())
+    match = re.fullmatch(r'练习赛(匹配)?(?:(?:([01]?[0-9]|2[0-3]):)?([0-5][0-9]):([0-5][0-9]))?', text)
+    if not match:
+        return False
+    label, hours, minutes, seconds = match.groups()
+    if minutes is None:
+        return bool(label)
+    # Keep a margin before the game can change this button back to ranked.
+    remaining = int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)
+    return remaining > 15
+
+
 def ranked_button(rgb):
     # Requiring gold where the practice countdown would cover the button
     # prevents treating a transient failure to detect the ribbon as ranked.

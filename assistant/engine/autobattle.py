@@ -19,8 +19,10 @@ def verified_team(battle):
     bench = player.get('bench_hp', [])
     if (len(roster) != 6 or len(set(roster)) != 6 or not all(map(positive, roster))
             or roster != [p['pet_id'] for p in bench] or player['pet_id'] not in roster
-            or any(not positive(p.get('max_hp')) or type(p.get('hp')) is not int
-                   or not 0 <= p['hp'] <= p['max_hp'] for p in bench)
+            # The recorder clears max_hp on defeated reserves (0/0).
+            or any(type(p.get('max_hp')) is not int or type(p.get('hp')) is not int
+                   or not 0 <= p['hp'] <= p['max_hp']
+                   or (p['max_hp'] == 0 and p['pet_id'] == player['pet_id']) for p in bench)
             or bench[roster.index(player['pet_id'])]['hp'] != player.get('hp')):
         return []
     return roster

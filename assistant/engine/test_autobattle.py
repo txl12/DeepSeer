@@ -47,6 +47,11 @@ class AdviceTests(unittest.TestCase):
         plan = bridge.decision(msg, result)
         self.assertTrue(plan['network_gap'])
         self.assertEqual(plan['keys'][-1], 'fight-bench:4')
+        bench[1].update(hp=0, max_hp=0)
+        self.assertEqual(bridge.decision(msg, result)['keys'][-1], 'fight-bench:4')
+        bench[1]['hp'] = 1
+        self.assertIsNone(bridge.decision(msg, result))
+        bench[1]['hp'] = 0
         bench[3]['hp'] = 0
         self.assertIsNone(bridge.decision(msg, result))
         bench[3]['hp'] = 50

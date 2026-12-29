@@ -20,6 +20,28 @@ def fight(kind='skill', phase='fight', **fields):
 
 
 class AdviceTests(unittest.TestCase):
+    def test_network_gap_requires_current_evidence(self):
+        msg, result = fight('switch', to_pet_id=8)
+        battle = msg['battle']
+        live = battle['_live']
+        live.update(trigger='turn_end', partial=True, missing=['网络数据缺了一段'])
+        current = live['current']
+        bench = [dict(pet_id=i, hp=50, max_hp=100) for i in range(5, 11)]
+        battle['players'] = dict(player=dict(pets=bench.copy()))
+        current['player'].update(hp=50, max_hp=100, stages=[], statuses=[], bench_hp=bench)
+        current['enemy'] = dict(pet_id=11, hp=60, max_hp=100, stages=[], statuses=[])
+        plan = bridge.decision(msg, result)
+        self.assertTrue(plan['network_gap'])
+        self.assertEqual(plan['keys'][-1], 'fight-bench:4')
+        bench[3]['hp'] = 0
+        self.assertIsNone(bridge.decision(msg, result))
+        bench[3]['hp'] = 50
+        bench.reverse()
+        self.assertIsNone(bridge.decision(msg, result))
+        bench.reverse()
+        live['missing'].append('player.statuses')
+        self.assertIsNone(bridge.decision(msg, result))
+
     def test_actions(self):
         cases = [
             (fight(skill_id=12), ['skill:5:12', 'slot:2']),

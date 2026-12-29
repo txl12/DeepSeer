@@ -184,9 +184,13 @@ def run(desktop, profile, live):
         if event.get('end'):
             hwnd = None
             print('对局结束或数据中断，已停止')
+        elif event.get('reason'):
+            print('跳过', event['reason'])
         if not event.get('plan') or event['at'] < armed:
             continue
         plan = event['plan']
+        if plan.get('network_gap'):
+            print('网络曾缺段，当前双方状态、队伍与合法动作已核对，建议可能受影响')
         print(plan['token'][1:], plan['label'], plan['keys'], flush=True)
         if not hwnd:
             continue

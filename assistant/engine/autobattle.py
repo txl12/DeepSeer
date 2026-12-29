@@ -13,6 +13,35 @@ def positive(value):
     return type(value) is int and value > 0
 
 
+def verified_team(battle):
+    player = battle['_live']['current']['player']
+    roster = [p['pet_id'] for p in battle.get('players', {}).get('player', {}).get('pets', [])]
+    bench = player.get('bench_hp', [])
+    if (len(roster) != 6 or len(set(roster)) != 6 or not all(map(positive, roster))
+            or roster != [p['pet_id'] for p in bench] or player['pet_id'] not in roster
+            or any(not positive(p.get('max_hp')) or type(p.get('hp')) is not int
+                   or not 0 <= p['hp'] <= p['max_hp'] for p in bench)
+            or bench[roster.index(player['pet_id'])]['hp'] != player.get('hp')):
+        return []
+    return roster
+
+
+def usable_gap(live, team, turn, kind):
+    # A historical transport gap may remain flagged on later full decisions.
+    # Never accept missing current fields, inferred moves, or incomplete rosters.
+    if (live.get('missing') != ['网络数据缺了一段'] or not team
+            or kind not in ('skill', 'switch') or live.get('round') != turn
+            or live.get('trigger') not in ('battle_begin', 'turn_end', 'decision', 'switch')):
+        return False
+    for side in ('player', 'enemy'):
+        pet = live['current'][side]
+        if (not positive(pet.get('pet_id')) or not positive(pet.get('max_hp'))
+                or type(pet.get('hp')) is not int or not 0 <= pet['hp'] <= pet['max_hp']
+                or pet.get('stages') is None or pet.get('statuses') is None):
+            return False
+    return True
+
+
 def decision(msg, result):
     if result.get('type') != 'advice' or msg.get('source') == 'screen':
         return None
@@ -33,6 +62,7 @@ def decision(msg, result):
     if not unique(result['legal']):
         return None
     keys = []
+    gap = False
     if phase in ('ban', 'starter', 'lineup'):
         bp = msg['bp']
         if (msg['type'] != 'bp_snapshot' or bp['session_id'] != bid or bp.get('partial')
@@ -49,25 +79,38 @@ def decision(msg, result):
         battle = msg['battle']
         live = battle['_live']
         if (msg['type'] != 'battle_snapshot' or battle['battle_id'] != bid
-                or battle.get('partial') or live.get('partial') or live.get('round', turn) != turn
+                or battle.get('partial') or live.get('round', turn) != turn
                 or not unique(live['legal_actions']) or kind not in ('skill', 'switch', 'pass', 'item')
                 or (phase == 'replace' and kind != 'switch')):
             return None
         player = live['current']['player']
+        team = verified_team(battle)
+        gap = bool(live.get('partial') or live.get('missing'))
+        if gap and not usable_gap(live, team, turn, kind):
+            return None
         if kind == 'skill':
             skills = [s['id'] for s in player['skills']]
             if skills.count(target) != 1 or not positive(player['pet_id']):
+                return None
+            if gap and (not player['hp'] or not positive(player['skills'][skills.index(target)].get('pp'))):
                 return None
             keys = [f"skill:{player['pet_id']}:{target}", f"slot:{skills.index(target) + 1}"]
         elif kind == 'switch':
             if target == player['pet_id']:
                 return None
             keys = [f"{'replace' if phase == 'replace' else 'switch'}:{target}"]
+            if team:
+                if target not in team or not player['bench_hp'][team.index(target)]['hp']:
+                    return None
+                keys.append(f'{phase}-bench:{team.index(target) + 1}')
         else:
             keys = [f'item:{target}' if field else 'pass']
     else:
         return None
-    return dict(token=[bid, phase, turn], keys=keys, label=best.get('label', kind))
+    plan = dict(token=[bid, phase, turn], keys=keys, label=best.get('label', kind))
+    if gap:
+        plan['network_gap'] = True
+    return plan
 
 
 def publish(received, msg, result):
@@ -81,6 +124,8 @@ def publish(received, msg, result):
             plan = None
         data = dict(at=received, worker=os.getpid(), plan=plan, end=result.get('type') == 'end'
                     or msg.get('type') == 'source_lost')
+        if not plan and result:
+            data['reason'] = result.get('status') or '未通过动作或快照校验'
         temp = HOME / f'{os.getpid()}.tmp'
         temp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         temp.replace(EVENT)

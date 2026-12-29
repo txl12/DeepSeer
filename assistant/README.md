@@ -1,6 +1,6 @@
 # 小窗与模型专用代码
 
-本分支新增可选的 [Windows 单局托管控制器](AUTO_BATTLE.md)，默认关闭。使用前需要匹配的完整运行包及按钮校准。当前通过离线测试，尚未验证联网实战。
+本分支可选用 [Windows 单局托管](AUTO_BATTLE.md)。原版启动方式保留建议模式，专用启动器默认只匹配一场练习赛。需要配套的完整运行包和 1600×900 的游戏内容区。
 
 这里对应 **DeepSeer V1.5-巴鲁斯-3304-thinking-preview-rev2**。预览版的新版小窗包含在 Windows 压缩包中。这里不含小窗和录制器的 C# 源码，也没有完整构建环境或可直接运行的入口。原版伊优与巴鲁斯的源码见 [balusi-v1.5.0](https://github.com/twangrbag/DeepSeer/tree/balusi-v1.5.0/assistant)。
 

@@ -350,13 +350,22 @@ class WindowMessages(unittest.TestCase):
         d.window = lambda: self.bound
         d.down = lambda key: False
         # Zeroed POINTs mean the physical cursor is at client (0, 0).
-        d.u = SimpleNamespace(ClientToScreen=lambda *args: True, GetCursorPos=lambda p: True)
+        d.u = SimpleNamespace(ClientToScreen=lambda *args: True, GetCursorPos=lambda p: True,
+                              FindWindowExW=lambda parent, after, *args: None if after else 123,
+                              WindowFromPoint=lambda p: 123, IsHungAppWindow=lambda h: False)
         for xy, swipe in [((275, 480), False), ((0, 0), True)]:
             with self.assertRaises(BlockedInput):
                 d.press(self.bound, xy, lambda: True, lambda: self.fail('claimed'), swipe)
         self.assertFalse(self.events)
         d.press(self.bound, (0, 0), lambda: True)
         self.assertEqual([e[1] for e in self.events], [0x200, 0x201, 0x202])
+        self.events.clear()
+        d.u.WindowFromPoint = lambda p: 456
+        with self.assertRaises(BlockedInput):
+            d.press(self.bound, (0, 0), lambda: True)
+        self.assertFalse(self.events)
+        d.u.FindWindowExW = lambda parent, after, *args: 456 if after else 123
+        self.assertIsNone(d.target())
 
 
 class RetryDesktop(Desktop):

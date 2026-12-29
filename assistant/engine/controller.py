@@ -139,13 +139,14 @@ class Pilot:
     def _observe(self, msg, result, received):
         if self.stop.is_set():
             return
-        for key, plan in self.sent.copy().items():
-            if key not in self.confirmed:
-                verdict = receipt(plan, msg)
-                if verdict:
-                    self.confirmed.add(key)
-                    self.note(f'{plan.phase} {plan.server_round or plan.turn} {plan.label} · {verdict}')
         kind = msg.get('type')
+        if kind in ('bp_snapshot', 'battle_snapshot') and msg.get('source') != 'screen':
+            for key, plan in self.sent.copy().items():
+                if key not in self.confirmed:
+                    verdict = receipt(plan, msg)
+                    if verdict:
+                        self.confirmed.add(key)
+                        self.note(f'{plan.phase} {plan.server_round or plan.turn} {plan.label} · {verdict}')
         if kind == 'source_lost' or result.get('type') == 'end' or msg.get('battle', {}).get('result'):
             self.note('本局结束或通信中断，托管停止')
             self.stop.set()
@@ -267,10 +268,15 @@ class Pilot:
             self.pause('F9')
             return
         if self.paused:
-            if self.desk.down(F8) and self.desk.target():
-                self.paused = False
-                self.bound = self.desk.target()
-                self.note('已恢复，等待下一条建议')
+            if self.desk.down(F8):
+                current = self.desk.target()
+                if current:
+                    if self.started and self.bound and current != self.bound:
+                        self.note('窗口已更换，不能在本局切换句柄')
+                        return
+                    self.paused = False
+                    self.bound = current
+                    self.note('已恢复，等待下一条建议')
             return
         if not self.bound:
             self.bound = self.desk.target()
@@ -361,10 +367,11 @@ class WindowInput:
         self.send(hwnd, self.MOVE, 0, point)
         time.sleep(.045)
         guard()
-        if claim:
-            claim()
         self.send(hwnd, self.DOWN, self.LEFT, point)
         try:
+            # Never attribute later manual choices to a rejected DOWN.
+            if claim:
+                claim()
             time.sleep(.075)
             if swipe:
                 x, y = xy
@@ -428,6 +435,11 @@ class Desktop:
     def __init__(self):
         u = self.u = c.WinDLL('user32', use_last_error=True)
         u.GetForegroundWindow.restype = w.HWND
+        u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
+        u.FindWindowExW.restype = w.HWND
+        u.IsHungAppWindow.argtypes = [w.HWND]
+        u.WindowFromPoint.argtypes = [w.POINT]
+        u.WindowFromPoint.restype = w.HWND
         self.input = WindowInput(u)
         u.GetWindowTextW.argtypes = u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
         u.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
@@ -451,7 +463,13 @@ class Desktop:
 
     def target(self):
         hwnd, size = self.window()
-        return (hwnd, size) if size == ['赛尔号', 'UnityWndClass', *SIZE] else None
+        if size != ['赛尔号', 'UnityWndClass', *SIZE]:
+            return None
+        find = self.u.FindWindowExW
+        if (find(None, None, size[1], size[0]) != hwnd
+                or find(None, hwnd, size[1], size[0]) or self.u.IsHungAppWindow(hwnd)):
+            return None
+        return hwnd, size
 
     def close(self):
         self.notice.close()
@@ -478,13 +496,14 @@ class Desktop:
         # Never send an unverified click or a drag through this path.
         def check():
             guard()
-            if self.window() != bound:
+            if self.target() != bound:
                 raise Halt()
             if any(self.down(k) for k in (1, 2, 16, 17, 18)):
                 raise BlockedInput('检测到手动输入')
             origin, pointer = w.POINT(), w.POINT()
             if ((swipe and not self.can_swipe) or not self.u.ClientToScreen(bound[0], c.byref(origin))
                     or not self.u.GetCursorPos(c.byref(pointer))
+                    or self.u.WindowFromPoint(pointer) != bound[0]
                     or (pointer.x - origin.x, pointer.y - origin.y) != xy):
                 raise BlockedInput('窗口坐标未命中，已阻止误点')
         self.input.press(bound, xy, check, claim, swipe)

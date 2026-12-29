@@ -1094,14 +1094,14 @@ if __name__ == '__main__':
     for line in source:
         received = perf_counter()
         obj = {}
-        if pilot:
-            pilot.cancel()
         if look:
             look.cancel()
         try:
             obj = json.loads(line)
             if 'battle_id' in obj and 'turns' in obj:
                 obj = dict(type='battle_snapshot', battle=obj)
+            if pilot:
+                pilot.before(obj)
             if obj.get('type') == 'battle_snapshot':
                 own_resistance.feed(obj)
                 if look:

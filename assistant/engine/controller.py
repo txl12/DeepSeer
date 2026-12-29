@@ -1,14 +1,14 @@
 """One cancellable input thread inside the assistant's own inference worker."""
 import ctypes as c
 from ctypes import wintypes as w
-import json
 import time
 import threading
 from pathlib import Path
 
 from autobattle import DRAFT, plan_for, receipt
 
-SIZE = (1600, 900)
+from vision import SIZE, SKILLS, View, bar, competitive, countdown, draft_board, draft_slot, medicine
+
 F8, F9 = 0x77, 0x78
 
 
@@ -56,6 +56,30 @@ class Pilot:
     def cancel(self):
         self.pending = None
 
+    def duplicate_group(self, msg):
+        # The recorder can repeat the whole 12-pet snapshot while the group
+        # is being clicked. Interrupt the group only if its board changed.
+        job = self.pending
+        if not job or job[0].phase not in DRAFT or msg.get('type') != 'bp_snapshot':
+            return False
+        plan = job[0]
+        bp = msg.get('bp') or {}
+        if (msg.get('source') == 'screen' or bp.get('rule_mode') != 'sports'
+                or bp.get('partial') or bp.get('missing')
+                or bp.get('session_id') != plan.battle or bp.get('phase') != plan.phase):
+            return False
+        bag = bp.get('opponent_pool' if plan.phase == 'ban' else 'my_bag', [])
+        grid = {p.get('slot'): p.get('catch_time') for p in bag}
+        picked = set(bp.get('my_bans' if plan.phase == 'ban' else 'my_lineup') or [])
+        if plan.phase == 'starter' and bp.get('my_starter'):
+            return False
+        return (len(grid) == 12 and picked.isdisjoint(plan.ids)
+                and all(grid.get(s) == key for s, key in zip(plan.slots, plan.ids)))
+
+    def before(self, msg):
+        if not self.duplicate_group(msg):
+            self.cancel()
+
     def pause(self, reason):
         self.paused = True
         self.queue_match = False
@@ -70,8 +94,10 @@ class Pilot:
 
     def observe(self, msg, result, received):
         # Synchronous, small and fail-closed. No Windows calls on the model thread.
-        self.cancel()
         try:
+            if self.duplicate_group(msg):
+                return
+            self.cancel()
             self._observe(msg, result, received)
         except Exception as error:
             self.note('自动操作已跳过 · ' + type(error).__name__)
@@ -105,7 +131,7 @@ class Pilot:
             return
         if self.session is not None:
             was_draft, old_id = self.session
-            if (draft or not was_draft) and self.session != (draft, bid):
+            if bid != old_id or (draft and not was_draft):
                 self.note('对局已变化，托管停止')
                 self.stop.set()
                 return
@@ -204,6 +230,11 @@ class Pilot:
             self.desk.close()
 
 
+def pixels(image):
+    data = image.load()
+    return lambda x, y: data[x, y]
+
+
 class Desktop:
     def __init__(self):
         u = self.u = c.WinDLL('user32', use_last_error=True)
@@ -215,12 +246,8 @@ class Desktop:
         u.GetWindowTextW.argtypes = u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
         u.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
         u.ClientToScreen.argtypes = u.ScreenToClient.argtypes = [w.HWND, c.POINTER(w.POINT)]
-        u.GetDC.argtypes = [w.HWND]
-        u.GetDC.restype = w.HDC
-        u.ReleaseDC.argtypes = [w.HWND, w.HDC]
-        self.pixel = c.windll.gdi32.GetPixel
-        self.pixel.argtypes = [w.HDC, c.c_int, c.c_int]
         u.SetProcessDPIAware()
+        self.view = View()
 
     def down(self, vk):
         return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
@@ -249,12 +276,166 @@ class Desktop:
             raise RuntimeError('目标被遮挡')
         return client, p
 
-    def color(self, point):
-        dc = self.u.GetDC(None)
+    def target(self):
+        hwnd, size = self.window()
+        return (hwnd, size) if size == ['赛尔号', 'UnityWndClass', *SIZE] else None
+
+    def close(self):
+        self.view.close()
+
+    def frame(self, guard):
+        guard()
+        bound = self.target()
+        point = w.POINT()
+        if not bound or not self.u.ClientToScreen(bound[0], c.byref(point)):
+            raise Halt()
+        image = self.view.crop(point.x, point.y)
+        guard()
+        if self.window() != bound or image.size != SIZE:
+            raise Halt()
+        return image
+
+    def press(self, bound, xy, guard, claim=None, swipe=False):
+        guard()
+        u = self.u
+        _, point = self.point(*bound, xy)
+        if any(self.down(k) for k in (1, 2, 16, 17, 18)) or not u.SetCursorPos(point.x, point.y):
+            raise RuntimeError('鼠标或修饰键被占用')
+        time.sleep(.045)
+        cursor = w.POINT()
+        guard()
+        if (self.window() != bound or not u.GetCursorPos(c.byref(cursor))
+                or (cursor.x, cursor.y) != (point.x, point.y)
+                or u.GetAncestor(u.WindowFromPoint(cursor), 2) != bound[0] or self.down(1)):
+            raise RuntimeError('鼠标位置改变，操作已取消')
+        if claim:
+            claim()
+        u.mouse_event(2, 0, 0, 0, 0)
         try:
-            rgb = self.pixel(dc, point.x, point.y)
-            if rgb < 0:
-                raise RuntimeError('无法检查按钮颜色')
-            return [(rgb >> shift) & 255 for shift in (0, 8, 16)]
+            time.sleep(.075)
+            if swipe:
+                for i in range(1, 17):
+                    guard()
+                    _, p = self.point(*bound, (xy[0], xy[1]-10*i))
+                    if not u.SetCursorPos(p.x, p.y):
+                        raise Halt()
+                    time.sleep(.018)
         finally:
-            self.u.ReleaseDC(None, dc)
+            u.mouse_event(4, 0, 0, 0, 0)
+
+    def tap(self, xy, guard, claim=None, swipe=False):
+        guard()
+        bound = self.target()
+        if not bound:
+            raise Halt()
+        self.press(bound, xy, guard, claim, swipe)
+
+    def queue_once(self, guard, note):
+        frame = self.frame(guard)
+        if not competitive(pixels(frame)):
+            note('等待竞技池和开始匹配按钮')
+            time.sleep(.28)
+            return False
+        note('已识别竞技，准备单次匹配')
+        time.sleep(.85)
+        frame = self.frame(guard)
+        if not competitive(pixels(frame)):
+            return False
+        self.tap((1398, 645), guard)
+        note('已点击开始匹配，本次不再排队')
+        return True
+
+    def wait_panel(self, guard, detect, timeout=18):
+        deadline = time.perf_counter() + timeout
+        previous = None
+        while time.perf_counter() < deadline:
+            image = self.frame(guard)
+            found = detect(image)
+            if found and found == previous:
+                return image, found
+            previous = found
+            time.sleep(.055)
+        raise Halt()
+
+    def draft(self, plan, guard, claim, note):
+        expected = {'ban': '禁止', 'starter': '首发', 'lineup': '出战'}[plan.phase]
+
+        def ready(image):
+            if draft_board(pixels(image)):
+                return True
+            header = self.view.read(image, (670, 90, 930, 239))
+            return expected in ''.join(t for t, _ in header)
+
+        self.wait_panel(guard, ready)
+        # Allow the phase transition to finish before selecting a group.
+        time.sleep(.24)
+        for i, slot in enumerate(plan.slots):
+            xy = draft_slot(plan.phase, slot)
+            self.tap(xy, guard, claim if i == 0 else None)
+            note(f'{plan.phase} 已点击第 {slot} 格')
+            time.sleep(.14)
+        # Only the two-button draft dialog immediately following our picks.
+        for _ in range(12):
+            image = self.frame(guard)
+            buttons = self.view.read(image, (576, 563, 1025, 660), 3, 205 if _ % 2 else None)
+            left = '取消' in ''.join(t for t, (x, _) in buttons if x < 781)
+            right = any(word in ''.join(t for t, (x, _) in buttons if x > 829)
+                        for word in ('确定', '确认', '同意'))
+            if left and right:
+                self.tap((904, 609), guard)
+                note(f'{plan.phase} 已点击确认，等待回执')
+                return
+            time.sleep(.11)
+        note(f'{plan.phase} 未识别到双按钮确认框，等待回执')
+
+    def play(self, plan, guard, claim, note):
+        if plan.phase in DRAFT:
+            return self.draft(plan, guard, claim, note)
+
+        def menu(image):
+            rgb = pixels(image)
+            panel = bar(rgb)
+            if panel in ('skills', 'bench'):
+                return panel
+            if panel:
+                # Special skill palettes can change the blue background.
+                labels = ''.join(t for t, _ in self.view.read(image, (1320, 690, 1578, 862)))
+                if '精灵' in labels and '道具' in labels:
+                    return 'skills'
+            return None
+
+        image, panel = self.wait_panel(guard, menu)
+        if plan.kind == 'switch':
+            if panel != 'bench':
+                if plan.phase == 'replace':
+                    self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
+                else:
+                    self.tap((1380, 818), guard)
+                    note('已点击精灵，等待换宠面板')
+                    self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
+            xy = (130 + 219 * (plan.slots[0]-1), 788)
+            self.tap(xy, guard, claim)
+        elif plan.kind == 'skill' and panel == 'skills':
+            xy = (SKILLS[plan.slots[0]-1], 794)
+            self.tap(xy, guard, claim)
+        elif plan.kind == 'item' and panel == 'skills':
+            self.tap((1500, 736), guard)
+            note('已点击道具，等待药品栏')
+            for i in range(8):
+                time.sleep(.16)
+                image = self.frame(guard)
+                if not countdown(pixels(image)):
+                    continue
+                lines = self.view.read(image, (20, 480, 1330, 875), 2, 188 if i % 2 else None)
+                xy = medicine(lines, plan.ids[0])
+                if xy:
+                    if not countdown(self.frame(guard).load()):
+                        raise Halt()
+                    self.tap(xy, guard, claim, swipe=True)
+                    note(f'已上滑 {plan.label}，等待回执')
+                    return
+            note('未定位到唯一的对应药品，未滑动')
+            return
+        else:
+            raise Halt()
+        note(f'已点击 {plan.label} 第 {plan.slots[0]} 格，等待回执')

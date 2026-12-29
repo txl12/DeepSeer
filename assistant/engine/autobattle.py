@@ -238,14 +238,29 @@ def receipt(plan, msg):
     return '结算动作不同' if executed else None
 
 
+def take_request(path):
+    """Consume a single, short-lived launcher request across UAC / worker restarts."""
+    import time
+    try:
+        with path.open(encoding='ascii') as f:
+            updated = path.stat().st_mtime
+            mode = f.read(32).strip()
+        path.unlink()
+    except (OSError, UnicodeError):
+        return None
+    if 0 <= time.time() - updated < 120 and mode in ('sports', 'sports-match'):
+        return mode
+    return None
+
+
 def start_auto(args):
     """Opt-in only in the live release worker, never in the simulator/forecast."""
-    import os
     from pathlib import Path
-    mode = os.environ.pop('DEEPSEER_AUTOPLAY', '')
     root = Path(__file__).resolve().parents[1]
-    if (mode not in ('sports', 'sports-match') or args.replay or not args.progress
-            or args.logs.resolve() != root / 'logs'):
+    if args.replay or not args.progress or args.logs.resolve() != root / 'logs':
+        return None
+    mode = take_request(root / '.autobattle' / 'run-once')
+    if not mode:
         return None
     from controller import Pilot
     return Pilot(root, queue_match=mode == 'sports-match')

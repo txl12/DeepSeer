@@ -1,6 +1,6 @@
 """Opt-in local smoke test. Only clicks the two controls owned by this process."""
 import tkinter as tk
-from controller import Desktop, execute
+from controller import Desktop, Halt
 
 def main():
     desktop = Desktop()
@@ -27,11 +27,12 @@ def main():
             root.destroy()
             return
         def valid():
-            return desktop.window() == (owner, size) and not desktop.down(0x78)
+            if desktop.window() != (owner, size) or desktop.down(0x78):
+                raise Halt()
         def work():
             try:
-                execute({'plan': {'keys':['test'], 'token':[1,'fight',1]}},
-                        {'buttons':{'test':steps}, 'window':size}, desktop, owner, set(), valid)
+                for step in steps:
+                    desktop.press((owner, size), step['xy'], valid)
             finally:
                 root.after(250, root.destroy)
         import threading

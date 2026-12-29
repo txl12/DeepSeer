@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autobattle import plan_for, receipt, start_auto
-from controller import Pilot, F9
+from controller import Desktop, Pilot, F9
+from vision import competitive, medicine
+from autobattle import take_request
 
 
 def fight(kind='skill', phase='fight', **fields):
@@ -144,6 +146,75 @@ class Integration(unittest.TestCase):
         self.desk.keys.add(F9)
         self.send(*fight())
         self.assertEqual(self.desk.plays, [])
+
+    def test_repeated_draft_does_not_cancel_group(self):
+        m, r = draft()
+        self.p.observe(m, r, time.perf_counter())
+        group = self.p.pending
+        self.p.before(m)
+        self.p.observe(m, r, time.perf_counter())
+        self.assertIs(self.p.pending, group)
+        self.p.before(dict(type='waiting'))
+        self.assertIsNone(self.p.pending)
+
+    def test_stops_at_another_game(self):
+        self.send(*draft())
+        m, r = fight()
+        m['battle']['battle_id'] = r['battle_id'] = 8
+        self.send(m, r)
+        self.assertTrue(self.p.stop.is_set())
+        self.assertEqual(self.desk.plays, ['ban'])
+
+    def test_launcher_request_consumed_only_once(self):
+        path = self.p.root / 'request'
+        path.write_text('sports-match\n', encoding='ascii')
+        self.assertEqual(take_request(path), 'sports-match')
+        self.assertIsNone(take_request(path))
+        path.write_text('sports\n', encoding='ascii')
+        os.utime(path, (0, 0))
+        self.assertIsNone(take_request(path))
+
+
+class Layout(unittest.TestCase):
+    def test_lobby_requires_both_markers(self):
+        def rgb(x, y):
+            return (90, 120, 220) if y < 515 else (255, 198, 45)
+        self.assertTrue(competitive(rgb))
+        self.assertFalse(competitive(lambda x, y: rgb(x, y) if x > 1100 else (0, 0, 0)))
+
+    def test_medicine_needs_unique_target(self):
+        line = ('高级活力药剂', (401, 786))
+        self.assertEqual(medicine([line], 300018), line[1])
+        for lines in [[], [line, line], [line, ('购买', (810, 620))]]:
+            self.assertIsNone(medicine(lines, 300018))
+        self.assertIsNone(medicine([line], 300750))
+
+    @patch('controller.time.sleep')
+    def test_model_slot_to_mouse(self, sleep):
+        class Virtual(Desktop):
+            def __init__(self):
+                self.taps = []
+                self.view = self
+
+            def wait_panel(self, *args):
+                return None, 'skills'
+
+            def frame(self, guard):
+                return None
+
+            def read(self, *args):
+                return [('取消', (695, 616)), ('确认', (907, 611))]
+
+            def tap(self, xy, guard, claim=None, swipe=False):
+                if claim:
+                    claim()
+                self.taps.append(xy)
+
+        desk = Virtual()
+        for pair in (draft(), fight(), fight('switch', to_pet_id=4)):
+            desk.play(plan_for(*pair), lambda: True, lambda: True, lambda x: None)
+        self.assertEqual(desk.taps, [(1432, 690), (1273, 690), (1114, 690),
+                                     (904, 609), (132, 794), (1380, 818), (787, 788)])
 
 
 if __name__ == '__main__':

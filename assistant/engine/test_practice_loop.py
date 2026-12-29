@@ -1,0 +1,250 @@
+"""Practice-only loop. All clicks, OCR, windows and snapshots are simulated."""
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from controller import BlockedInput, Desktop, F8, F9, Halt, Pilot
+from test_autobattle import FakeDesktop, draft, fight
+
+
+def pair(bid=7, factory=fight, winner=None):
+    msg, reply = factory()
+    reply['battle_id'] = bid
+    if 'battle' in msg:
+        msg['battle']['battle_id'] = bid
+    else:
+        msg['bp']['session_id'] = bid
+    if winner:
+        msg['battle']['result'] = {'winner': winner}
+        reply = dict(type='end', battle_id=bid, status='结束')
+    return msg, reply
+
+
+class Desk(FakeDesktop):
+    def __init__(self):
+        super().__init__()
+        self.queues = []
+        self.settle = Mock(return_value=True)
+
+    def queue_once(self, guard, note, mode, *, claim=None):
+        guard()
+        if claim:
+            claim()
+        self.queues.append(mode)
+        return True
+
+    def settle_once(self, guard, note, winner, pages):
+        guard()
+        return self.settle(winner, pages)
+
+
+class PracticeLoop(unittest.TestCase):
+    def boot(self, mode='practice-loop'):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Desk()
+        self.p = Pilot(tmp.name, mode, desktop=self.d, threaded=False)
+        self.addCleanup(self.p.close)
+
+    def send(self, msg, reply):
+        self.p.before(msg)
+        self.p.observe(msg, reply, time.perf_counter())
+
+    def begin(self):
+        self.boot()
+        self.p.tick()
+        self.send(*pair())
+        self.p.tick()
+
+    def test_multiple_games_reset_and_old_packets_cannot_cancel_new_job(self):
+        self.boot()
+        p = self.p
+        for i, winner in enumerate(('player', 'enemy', 'draw'), 7):
+            for _ in range(3):
+                p.tick()
+            self.assertEqual(self.d.queues, ['practice-match'] * (i-6))
+            self.send(*pair(i, draft))
+            job = p.pending
+            for factory, outcome in ((draft, None), (fight, 'player'), (fight, None)):
+                old = pair(i-1, factory, outcome)
+                if i > 7:
+                    self.assertTrue(p.stale(old[0]))
+                    self.send(*old)
+                    self.assertIs(p.pending, job)
+            p.tick()
+            self.send(*pair(i))
+            p.tick()
+            self.assertTrue(p.sent)
+            p.sync.sample(9)
+            p.sync.sample(9)
+            p.show_gap()
+            self.assertTrue(p.sync.gap)
+            p.confirmed.update(p.sent)
+            self.send(*pair(i, winner=winner))
+            self.assertFalse(p.forecast_current(pair(i)[1]))
+            self.assertFalse(p.started or p.sent or p.confirmed or p.pending or p.session)
+            self.assertIs(self.d.sample_round.__self__, p.sync)
+            self.assertFalse(p.sync.gap or p.sync.data or p.sync.screen)
+            self.assertFalse(p.queue_match)
+            self.send(*pair(i, winner=winner))
+            p.tick()
+            self.assertFalse(self.d.notice)
+            self.assertTrue(p.queue_match)
+            self.assertFalse(p.stop.is_set())
+        self.assertEqual(self.d.plays, ['ban', 'skill'] * 3)
+        self.assertEqual(self.d.settle.call_count, 3)
+        self.assertEqual(p.finished, {7, 8, 9})
+
+    def test_modes_without_loop_end_after_one_game(self):
+        for mode in (False, 'practice-match', 'sports-match'):
+            self.boot(mode)
+            self.p.tick()
+            self.send(*pair())
+            self.send(*pair(winner='player'))
+            self.p.tick()
+            self.assertTrue(self.p.stop.is_set())
+            self.assertLessEqual(len(self.d.queues), 1)
+            self.d.settle.assert_not_called()
+
+    def test_unsafe_or_unrelated_end(self):
+        m, r = pair(winner='player')
+        for message, reply in [
+                (dict(type='source_lost'), {}),
+                pair(8, winner='enemy'), pair(winner='unknown'),
+                (m, dict(r, battle_id=8)), (m, dict(type='stop')),
+                (dict(m, source='screen'), r), (pair()[0], r),
+                (dict(m, battle=dict(m['battle'], rule_mode='wild')), r)]:
+            self.begin()
+            self.send(message, reply)
+            self.p.tick()
+            self.assertTrue(self.p.stop.is_set())
+            self.d.settle.assert_not_called()
+            self.assertEqual(len(self.d.queues), 1)
+
+    def test_must_have_clicked_practice_before_play(self):
+        self.boot()
+        self.send(*pair())
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertFalse(self.d.queues or self.d.plays)
+
+    def test_pre_inference_revocation(self):
+        self.boot()
+        def interrupt(guard, note, mode, *, claim):
+            guard()
+            self.p.before(pair(factory=draft)[0])
+            guard()
+            self.fail('queued on a changing menu')
+        self.d.queue_once = interrupt
+        with self.assertRaises(Halt):
+            self.p.tick()
+        self.assertFalse(self.p.queue_match or self.p.queued_until)
+
+    def test_f9_latches_until_f8_even_when_result_arrives(self):
+        self.begin()
+        self.d.keys.add(F9)
+        self.p.tick()
+        self.d.keys.clear()
+        self.send(*pair(winner='player'))
+        self.p.tick()
+        self.d.settle.assert_not_called()
+        self.d.keys.add(F8)
+        self.p.tick()
+        self.d.keys.clear()
+        self.p.tick()
+        self.d.keys.add(F9)
+        self.p.tick()
+        self.d.keys.clear()
+        self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.assertEqual(len(self.d.queues), 1)
+        self.d.keys.add(F8)
+        self.p.tick()
+        self.p.tick()
+        self.assertEqual(len(self.d.queues), 2)
+
+    def test_focus_and_window_identity(self):
+        self.begin()
+        self.send(*pair(winner='player'))
+        self.d.window_id = 21
+        self.p.tick()
+        self.d.keys.add(F8)
+        self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.d.settle.assert_not_called()
+
+    def test_no_result_or_queue_receipt_never_blindly_repeats(self):
+        self.boot()
+        self.p.tick()
+        self.p.queued_until = time.perf_counter() - 1
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertEqual(len(self.d.queues), 1)
+        self.begin()
+        self.send(*pair(winner='player'))
+        self.d.settle.return_value = False
+        self.p.tick()
+        self.p.settle_until = time.perf_counter() - 1
+        with self.assertRaises(Halt):
+            self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.assertEqual(len(self.d.queues), 1)
+
+
+class Screens(unittest.TestCase):
+    def setUp(self):
+        self.d = Desktop.__new__(Desktop)
+        self.d.view = Mock()
+        self.d.frame = Mock()
+        self.d.tap = Mock(side_effect=lambda xy, guard, claim: (guard(), claim()))
+        for name in ('time.sleep', 'pixels', 'competitive', 'practice_banner', 'ranked_button',
+                     'result_panel', 'result_dialog'):
+            context = patch('controller.' + name, return_value=False)
+            setattr(self, name.split('.')[-1], context.start())
+            self.addCleanup(context.stop)
+
+    def test_settle_two_distinct_pages_once_each(self):
+        sent = set()
+        step = lambda: self.d.settle_once(Mock(), Mock(), 'player', sent)
+        self.result_panel.return_value = (1267, 833)
+        self.assertFalse(step())
+        self.assertFalse(step())
+        self.result_dialog.return_value = (799, 609)
+        self.assertFalse(step())
+        self.assertFalse(step())
+        self.assertEqual([c.args[0] for c in self.d.tap.call_args_list], [(1267, 833), (799, 609)])
+        self.competitive.return_value = self.practice_banner.return_value = True
+        self.assertTrue(step())
+        self.ranked_button.return_value = True
+        with self.assertRaises(BlockedInput):
+            step()
+
+    def test_unstable_pages_never_click(self):
+        for other in (None, (902, 751)):
+            self.result_panel.side_effect = [(1267, 833), other]
+            self.assertFalse(self.d.settle_once(Mock(), Mock(), 'player', set()))
+        self.d.tap.assert_not_called()
+
+    def test_button_changes_between_reads(self):
+        self.competitive.return_value = self.practice_banner.return_value = True
+        self.d.practice_text = Mock(return_value=True)
+        for bad in ('practice-loop', 'other', 'sports-match'):
+            with self.assertRaises(BlockedInput):
+                self.d.queue_once(Mock(), Mock(), bad, claim=Mock())
+        self.ranked_button.side_effect = (False, True)
+        with self.assertRaises(BlockedInput):
+            self.d.queue_once(Mock(), Mock(), 'practice-match', claim=Mock())
+        self.ranked_button.side_effect = None
+        self.d.practice_text.side_effect = (True, False)
+        self.assertFalse(self.d.queue_once(Mock(), Mock(), 'practice-match', claim=Mock()))
+        self.d.tap.assert_not_called()
+
+    def test_practice_needs_readable_countdown(self):
+        for text, expected in [('11 ： 19 ： 53', True), ('00:00:10', False), ('', False)]:
+            self.d.view.read.side_effect = [[('练习赛匹配', (0, 0))], [(text, (0, 0))] if text else []]
+            self.assertEqual(self.d.practice_text(Mock()), expected)
+
+
+if __name__ == '__main__':
+    unittest.main()

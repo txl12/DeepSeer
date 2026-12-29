@@ -22,7 +22,7 @@ if not errorlevel 1 (
     exit /b 1
 )
 if "%DEEPSEER_AUTOPLAY%"=="practice-loop" (
-    echo Practice matches only. F9 stops the loop.
+    echo Practice matches only. F9 pauses. F8 resumes in the same window.
 ) else (
     echo %DEEPSEER_AUTOPLAY%, one game only. F9 pauses. F8 resumes on new advice.
 )

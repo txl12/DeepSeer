@@ -140,11 +140,24 @@ def execute(event, profile, desktop, hwnd, seen, valid):
                 raise RuntimeError('已停止或建议失效')
             time.sleep(.02)
         desktop.click(hwnd, profile['window'], step, valid)
+    return True
+
+
+def same_session(previous, current):
+    # Draft session_id and battle_id can differ. Only allow that transition once.
+    if previous is None or previous == current:
+        return True
+    return previous[0] == current[0] and previous[1] == 'draft' and current[1] == 'battle'
+
+
+def still_valid(desktop, target, event):
+    return (not desktop.down(0x78) and desktop.window() == target
+            and 0 <= time.perf_counter() - event['at'] <= MAX_AGE and latest() == event)
 
 
 def run(desktop, profile, live):
     seen = set()
-    hwnd = previous = None
+    hwnd = previous = session = None
     armed = time.perf_counter()
     held = desktop.down(0x77)
     print('仅预览' if not live else '切到目标游戏窗口按 F8 启用，F9 停止。只执行启用后收到的新建议。')
@@ -155,10 +168,11 @@ def run(desktop, profile, live):
             if hwnd:
                 print('已暂停')
             hwnd = None
-        elif live and pressed and not held:
+        elif live and not hwnd and pressed and not held:
             target, size = desktop.window()
             if target and size == profile['window']:
                 hwnd, armed = target, time.perf_counter()
+                session = None
                 print('已启用')
             else:
                 print('窗口标题、类型或尺寸不匹配')
@@ -176,12 +190,19 @@ def run(desktop, profile, live):
         print(plan['token'][1:], plan['label'], plan['keys'], flush=True)
         if not hwnd:
             continue
+        bid, phase, _ = plan['token']
+        current = (event['worker'], 'battle' if phase in ('fight', 'replace') else 'draft', bid)
+        if not same_session(session, current):
+            hwnd = None
+            print('已切换对局或推理进程，托管停止')
+            continue
+        session = current
 
         def valid():
-            return (not desktop.down(0x78) and desktop.window() == (hwnd, profile['window'])
-                    and 0 <= time.perf_counter() - event['at'] <= MAX_AGE and latest() == event)
+            return still_valid(desktop, (hwnd, profile['window']), event)
         try:
-            execute(event, profile, desktop, hwnd, seen, valid)
+            if execute(event, profile, desktop, hwnd, seen, valid):
+                print('已发送点击，等待游戏结算')
         except RuntimeError as error:
             hwnd = None
             print('已暂停', error)

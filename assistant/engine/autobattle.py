@@ -79,7 +79,7 @@ def publish(received, msg, result):
             plan = decision(msg, result)
         except (KeyError, TypeError, ValueError, IndexError, AttributeError):
             plan = None
-        data = dict(at=received, plan=plan, end=result.get('type') == 'end'
+        data = dict(at=received, worker=os.getpid(), plan=plan, end=result.get('type') == 'end'
                     or msg.get('type') == 'source_lost')
         temp = HOME / f'{os.getpid()}.tmp'
         temp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')

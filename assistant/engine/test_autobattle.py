@@ -75,6 +75,36 @@ class AdviceTests(unittest.TestCase):
 
 
 class ClickTests(unittest.TestCase):
+    def test_session_boundary(self):
+        draft, battle = (10, 'draft', 1), (10, 'battle', 2)
+        self.assertTrue(controller.same_session(None, draft))
+        self.assertTrue(controller.same_session(draft, battle))
+        self.assertTrue(controller.same_session(battle, battle))
+        self.assertFalse(controller.same_session(battle, draft))
+        self.assertFalse(controller.same_session(battle, (10, 'battle', 3)))
+        self.assertFalse(controller.same_session(draft, (11, 'battle', 2)))
+
+    def test_pre_click_checks(self):
+        event = dict(at=10)
+        target = (1, self.profile['window'])
+        self.mouse.window.return_value = target
+        self.mouse.down.return_value = False
+        with patch.object(controller, 'latest', return_value=event) as read, patch.object(controller.time, 'perf_counter', return_value=11) as now:
+            def valid():
+                return controller.still_valid(self.mouse, target, event)
+            self.assertTrue(valid())
+            now.return_value = 15
+            self.assertFalse(valid())
+            now.return_value = 11
+            read.return_value = {}
+            self.assertFalse(valid())
+            read.return_value = event
+            self.mouse.down.return_value = True
+            self.assertFalse(valid())
+            self.mouse.down.return_value = False
+            self.mouse.window.return_value = (2, target[1])
+            self.assertFalse(valid())
+
     def setUp(self):
         self.mouse = Mock()
         self.seen = set()

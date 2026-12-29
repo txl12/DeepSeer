@@ -2,6 +2,7 @@
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from controller import F8, F9, FOCUS_STABLE, Pilot
 from test_practice_loop import Desk, pair
 
@@ -103,6 +104,34 @@ class FocusRecovery(unittest.TestCase):
         self.send()
         self.p.tick()
         self.assertEqual(self.d.plays,['skill'])
+
+    def test_manual_pause_wins_race_with_automatic_resume(self):
+        self.boot()
+        self.lose()
+        self.d.window_id=1
+        self.p.tick()
+        self.p.focus_since-=FOCUS_STABLE+1
+        real=self.p.resume
+        def interleave(current, **kw):
+            self.p.pause('panel')
+            return real(current, **kw)
+        with patch.object(self.p,'resume',side_effect=interleave):
+            self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.assertFalse(self.p.focus_suspended)
+        self.assertFalse(self.d.plays)
+
+    def test_focus_recovery_renews_verified_result_window_not_queue_receipt(self):
+        self.boot('practice-panel')
+        self.send()
+        self.p.tick()
+        self.lose()
+        self.send(winner='player')
+        self.p.settle_until-=46
+        self.regain()
+        self.p.tick()
+        self.d.settle.assert_called_once()
+        self.assertFalse(self.p.paused)
 
     def test_practice_panel_initial_switch_can_be_reenabled(self):
         d=tempfile.TemporaryDirectory()

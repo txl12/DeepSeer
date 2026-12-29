@@ -34,6 +34,7 @@ class Pilot:
             self.logfile.replace(self.root / 'previous.log')
         self.logfile.write_text('', encoding='utf-8')
         self.lock = threading.Lock()
+        self.pause_lock = threading.RLock()
         self.stop = threading.Event()
         self.pending = None
         self.sent = {}
@@ -173,40 +174,51 @@ class Pilot:
             self.cancel()
 
     def pause(self, reason):
-        # Manual pause or error is latched. Regaining focus cannot clear it.
-        self.resume_held = self.desk.down(F8)
-        self.focus_suspended = False
-        self.focus_since = None
-        self.paused = True
-        if not self.loop:
-            self.queue_match = False
-        self.cancel()
-        self.note('暂停 · ' + reason)
+        with self.pause_lock:
+            # Manual pause or error is latched. Regaining focus cannot clear it.
+            self.resume_held = self.desk.down(F8)
+            self.focus_suspended = False
+            self.focus_since = None
+            self.paused = True
+            if not self.loop:
+                self.queue_match = False
+            self.cancel()
+            self.note('暂停 · ' + reason)
 
     def suspend_focus(self):
-        # Temporary interruption only. Revoke pending input immediately; keep
-        # the original HWND, sent receipts and session/queue ownership.
-        if self.paused:
-            return
-        self.paused = True
-        self.focus_suspended = True
-        self.focus_since = None
-        self.resume_held = self.desk.down(F8)
-        self.cancel()
-        self.note('临时暂停 · 游戏失焦或尺寸改变，返回原窗口后自动恢复')
+        with self.pause_lock:
+            # Temporary interruption only. Revoke pending input immediately; keep
+            # the original HWND, sent receipts and session/queue ownership.
+            if self.paused:
+                return
+            self.paused = True
+            self.focus_suspended = True
+            self.focus_since = None
+            self.resume_held = self.desk.down(F8)
+            self.cancel()
+            self.note('临时暂停 · 游戏失焦或尺寸改变，返回原窗口后自动恢复')
 
     def resume(self, current, *, manual=False):
-        # Only fresh inference acquired after this boundary may dispatch.
-        self.cancel()
-        self.play_after = time.perf_counter()
-        self.focus_suspended = False
-        self.focus_since = None
-        self.paused = False
-        self.bound = current
-        if manual and self.settle_until:
-            self.settle_until = time.perf_counter() + 45
-        prefix = '已恢复' if manual else '原游戏窗口已恢复'
-        self.note(prefix + ('，等待新建议' if self.auto_play else '，仅显示建议'))
+        with self.pause_lock:
+            # A UI/error pause can appear after _tick selected auto-resume.
+            # Recheck the kind of pause inside the same lock as pause().
+            if not self.paused or (not manual and not self.focus_suspended):
+                return
+            if manual and self.resume_held:
+                return
+            # Only fresh inference acquired after this boundary may dispatch.
+            self.cancel()
+            self.play_after = time.perf_counter()
+            self.focus_suspended = False
+            self.focus_since = None
+            self.paused = False
+            self.bound = current
+            # Result was previously verified by the recorder. Re-open the
+            # bounded visual observation window; do not extend queue receipt.
+            if self.settle_until and self.winner in ('player','enemy','draw'):
+                self.settle_until = time.perf_counter() + 45
+            prefix = '已恢复' if manual else '原游戏窗口已恢复'
+            self.note(prefix + ('，等待新建议' if self.auto_play else '，仅显示建议'))
 
     def close(self):
         self.stop.set()
@@ -492,26 +504,29 @@ class Pilot:
             self.pause('F9')
             return
         if self.paused:
-            request = self.desk.down(F8)
-            if not request:
-                self.resume_held = False
-            manual = request and not self.resume_held
-            if self.focus_suspended or manual:
-                current = self.desk.target()
-                if not current or (self.bound and current != self.bound):
-                    self.focus_since = None
-                    if manual and current:
-                        self.note('窗口已改变，不会接管其他窗口')
+            with self.pause_lock:
+                if not self.paused:
                     return
-                if manual:
-                    self.resume(current, manual=True)
-                elif self.focus_suspended:
-                    now = time.perf_counter()
-                    if self.focus_since is None:
-                        self.focus_since = now
-                    elif now - self.focus_since >= FOCUS_STABLE:
-                        self.resume(current)
-            return
+                request = self.desk.down(F8)
+                if not request:
+                    self.resume_held = False
+                manual = request and not self.resume_held
+                if self.focus_suspended or manual:
+                    current = self.desk.target()
+                    if not current or (self.bound and current != self.bound):
+                        self.focus_since = None
+                        if manual and current:
+                            self.note('窗口已改变，不会接管其他窗口')
+                        return
+                    if manual:
+                        self.resume(current, manual=True)
+                    elif self.focus_suspended:
+                        now = time.perf_counter()
+                        if self.focus_since is None:
+                            self.focus_since = now
+                        elif now - self.focus_since >= FOCUS_STABLE:
+                            self.resume(current)
+                return
         if not self.bound:
             self.bound = self.desk.target()
             if not self.bound:

@@ -80,10 +80,37 @@ def draft_dialog(rgb):
     return max(rgb(800, 608)) < 170
 
 
+# Only exact, full OCR prompts checked against a real practice-screen capture
+# belong here. The historical unit-test strings have no image provenance.
+# Leave unverified phases manual; never learn an allowlist from the live frame.
+VERIFIED_DRAFT_QUESTIONS = {phase: frozenset() for phase in ('ban', 'starter', 'lineup')}
+_DRAFT_VETO = (
+    '购买', '付费', '支付', '充值', '消耗', '花费', '钻石', '金币', '点券', '赛尔豆',
+    '商城', '兑换', '领取', '礼包', '取消', '放弃', '投降', '逃跑', '退出', '离开',
+    '排位', '段位', '账号', '帐号', '账户', '登录', '重连', '恢复', '超时', '重赛',
+)
+
+
+def draft_observation(phase, text):
+    """Collect a short, non-risky modal phrase; never authorizes a click."""
+    if not isinstance(text, str):
+        return None
+    raw = ''.join(unicodedata.normalize('NFKC', text).split())
+    if (len(raw) < 4 or any(unicodedata.category(ch) == 'Sc' for ch in raw)
+            or any(term in raw for term in _DRAFT_VETO)):
+        return None
+    if len(raw)>80 or phase not in VERIFIED_DRAFT_QUESTIONS:
+        return None
+    if {'ban':'禁用','starter':'首发','lineup':'出战'}[phase] not in raw:
+        return None
+    if not any(k in raw for k in ('确认','确定','是否')):
+        return None
+    return raw
+
 def draft_question(phase, text):
-    if any(k in text for k in ('恢复', '购买', '钻石', '支付', '消耗', '充值', '超时')):
-        return False
-    return {'ban': '禁用', 'starter': '首发', 'lineup': '出战'}[phase] in text
+    # Only a separately verified exact phrase is ever allowed.
+    raw = draft_observation(phase,text)
+    return raw if raw in VERIFIED_DRAFT_QUESTIONS.get(phase, ()) else None
 
 
 def draft_board(rgb):

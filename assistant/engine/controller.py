@@ -8,7 +8,7 @@ from pathlib import Path
 from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
-                    draft_slot, medicine, draft_dialog, draft_question, practice_banner,
+                    draft_slot, medicine, draft_dialog, draft_question, draft_observation, practice_banner,
                     practice_label, ranked_button, result_dialog, result_panel, visible_round)
 
 F8, F9 = 0x77, 0x78
@@ -1027,7 +1027,7 @@ class Desktop:
                 note(f'等待{name}匹配按钮，其他模式不点击')
                 time.sleep(.28)
                 return False
-            if claim and not self.practice_text(image):
+            if practice and not self.practice_text(image):
                 note('无法确认练习赛按钮文字或开放时间，不点击')
                 time.sleep(.28)
                 return False
@@ -1077,32 +1077,33 @@ class Desktop:
             self.tap(xy, guard, claim if i == 0 else None)
             note(f'{plan.phase} 已点击第 {slot} 格')
             time.sleep(.105)
-        # Do not click during the opening animation. A click can reach Unity
-        # before the button is enabled even if the text is already visible.
+        # Geometry and actual OCR must agree on two frames. Unknown text
+        # is captured only as local evidence, never learned as click authority.
         time.sleep(.21)
-        clicks = 0
-        for i in range(16):
+        previous = None
+        observed = None
+        for _ in range(16):
             image = self.frame(guard)
-            if not draft_dialog(pixels(image)):
-                if clicks:
-                    note(f'{plan.phase} 确认框已关闭，等待回执')
+            question = candidate = None
+            if draft_dialog(pixels(image)):
+                lines = self.view.read(image, (467, 397, 1133, 508), 2, preserve_text=True)
+                text = ''.join(t for t, _ in lines)
+                question = draft_question(plan.phase,text)
+                candidate = draft_observation(plan.phase,text)
+                guard()
+            if previous is not None:
+                if question != previous:
+                    note(f'{plan.phase} 确认页连续两帧不一致；未点确认，请手动确认，等待阶段回执')
                     return
-                time.sleep(.11)
-                continue
-            lines = self.view.read(image, (467, 397, 1133, 508), 2 if i % 2 == 0 else 1)
-            question = ''.join(t for t, _ in lines)
-            if not draft_question(plan.phase, question):
-                time.sleep(.1)
-                continue
-            if not draft_dialog(pixels(self.frame(guard))):
+                self.tap((937, 609), guard)
+                note(f'{plan.phase} 已发送一次确认，等待阶段回执（尚未证明执行成功）')
                 return
-            if clicks >= 2:
-                break
-            self.tap((937, 609), guard)
-            clicks += 1
-            note(f'{plan.phase} 已点击确认，等待回执')
-            time.sleep(.39)
-        note(f'{plan.phase} 确认框未通过检查，等待回执')
+            if candidate and candidate == observed and not question:
+                note(f'{plan.phase} 观察到同一未核实确认文案：{candidate}；未点确认，请手动确认，等待阶段回执')
+                return
+            previous,observed = question,candidate
+            time.sleep(.11)
+        note(f'{plan.phase} 未核实完整确认问句；未点确认，请手动确认，等待阶段回执')
 
     def read_turn(self, image, guard, *, strict=False):
         for scale in ((4, 3) if strict else (4,)):

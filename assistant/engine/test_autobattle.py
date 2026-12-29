@@ -531,7 +531,10 @@ class Layout(unittest.TestCase):
         self.assertTrue(ranked_button(yellow))
         self.assertEqual(visible_round([('第21回合', (800, 92))]), 21)
         self.assertIsNone(visible_round([('未识别', (800, 92))]))
-        self.assertTrue(draft_question('lineup', '你已经选择5个出战精灵了确定出战吗'))
+        # Historical OCR fixture, not a verified capture for the live allowlist.
+        sample = '你已经选择5个出战精灵了确定出战吗'
+        with patch.dict('vision.VERIFIED_DRAFT_QUESTIONS', {'lineup': frozenset({sample})}):
+            self.assertEqual(draft_question('lineup', sample), sample)
         self.assertFalse(draft_question('lineup', '是否购买出战药剂'))
 
     @patch('vision.countdown', return_value=True)
@@ -581,7 +584,7 @@ class Layout(unittest.TestCase):
                         **{(x, 608): (57, 85, 151) for x in (640, 741)},
                         **{(x, 608): (66, 158, 247) for x in (841, 963)}, (800, 608): (21, 24, 54)}
 
-            def read(self, *args):
+            def read(self, *args, **kwargs):
                 return [('确定禁用吗', (795, 431))]
 
             def read_turn(self, *args, **kwargs):
@@ -595,8 +598,10 @@ class Layout(unittest.TestCase):
                     self.swipes.append(xy)
 
         desk = Virtual()
-        for pair in (draft(), fight(), fight('switch', to_pet_id=4)):
-            desk.play(plan_for(*pair), lambda: True, lambda: True, lambda x: None)
+        # Explicitly inject this fake window's text for the geometry test only.
+        with patch.dict('vision.VERIFIED_DRAFT_QUESTIONS', {'ban': frozenset({'确定禁用吗'})}):
+            for pair in (draft(), fight(), fight('switch', to_pet_id=4)):
+                desk.play(plan_for(*pair), lambda: True, lambda: True, lambda x: None)
         self.assertEqual(desk.taps, [(1432, 690), (1273, 690), (1114, 690),
                                      (937, 609), (132, 794), (1380, 818), (732, 773), (732, 773)])
         self.assertEqual(desk.swipes, [])

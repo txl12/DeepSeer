@@ -4,7 +4,7 @@
 
 ## 准备
 
-需要与本仓库 assistant 版本对应的完整巴鲁斯 3304 thinking-preview-rev2 运行包，以及单独的 Windows Python 3.11。仓库缺少权重、录制器和小窗，不能单独实战。请用一份新的运行包副本操作，关闭该副本的助手。以同时包含 active、app、engine 的文件夹为根目录。在仓库根目录打开 PowerShell，先核对运行包原始 advise.py 与分支修改前一致。
+需要完整巴鲁斯 3304 thinking-preview-rev2 运行包。预设启动器使用包内 Python，手工录制示例使用系统 Python 3.11。仓库缺少权重、录制器和小窗，不能单独实战。请用一份新的运行包副本操作，关闭该副本的助手。以同时包含 active、app、engine 的文件夹为根目录。在仓库根目录打开 PowerShell，先核对运行包原始文件与分支修改前一致。
 
 ```powershell
 $package = Read-Host '输入运行包副本的根目录'
@@ -13,11 +13,25 @@ $expected = 'f545232bc2ecc4297b71a13910291cc4999fbca3'
 if ((git -c core.autocrlf=true hash-object --path=assistant/engine/advise.py -- $original) -ne $expected) {
     throw '原文件不匹配，请检查版本或换行符，不要覆盖其他版本'
 }
-Copy-Item assistant\engine\advise.py,assistant\engine\autobattle.py,assistant\engine\controller.py -Destination (Join-Path $package 'engine')
+foreach ($file in 'engine/policy.py','app/worker.py') {
+    $expected = git rev-parse "0d0c7338:assistant/$file"
+    if (!$expected -or (git -c core.autocrlf=true hash-object --path="assistant/$file" -- (Join-Path $package $file)) -ne $expected) {
+        throw "版本不匹配 $file"
+    }
+}
+Copy-Item assistant\engine\advise.py,assistant\engine\autobattle.py,assistant\engine\controller.py,assistant\engine\policy.py -Destination (Join-Path $package 'engine')
+Copy-Item assistant\app\worker.py -Destination (Join-Path $package 'app')
+Copy-Item assistant\AutoBattle-1600.cmd -Destination $package
 Set-Location $package
 ```
 
-如果安装包校验拒绝启动，恢复原副本。此分支未验证打包版兼容性。后续命令均在运行包根目录执行。只在允许自动操作的场景使用，先做预览。
+如果安装包校验拒绝启动，恢复原副本。后续命令均在运行包根目录执行。只在允许自动操作的场景使用，先做预览。
+
+## 1600×900 预设
+
+关闭旧助手和预览进程，双击运行包副本里的 `AutoBattle-1600.cmd`。保留控制台窗口，等助手显示等待对局。切到标题为「赛尔号」、游戏内容区恰好 1600×900 的窗口，在进入禁选前按 F8，控制台应显示「已启用」。F9 停止。切走游戏会暂停。若已单独启动修改过的助手，可用 `python engine/controller.py --seer1600` 单独启动预设控制器。
+
+预设按 4 列 3 行处理禁选和后排，按 1 至 4、最左侧第五技能映射招式。主动换宠先打开精灵面板，补位直接选择。换宠要求出战名单与当前六个血量槽位顺序一致。预设不含道具与空过。颜色检查可能受遮挡、动画和画面设置影响，不能确认游戏一定接受操作。此预设已用本机对局离线回放验证动作顺序，实际点击与面板颜色仍需实测。
 
 ## 预览与录制
 
@@ -42,7 +56,7 @@ Set-Location $package
 运行 `python engine/controller.py --live`，切到已校准的游戏窗口，**按 F8 启用，按 F9 停止**。热键采用轮询，按住约半秒，游戏也可能收到相同按键。只处理启用后新收到的建议。不要同时手动操作鼠标。控制器不会识别游戏是否实际接受点击。
 
 - 每一步先等待 350 毫秒并核对前台窗口、建议有效性与遮挡。超过 4 秒、切换窗口、未录制动作或执行中建议变化会暂停。先手动确认当前界面，再按 F8 等下一条建议。
-- 同一进程内同局、同阶段、同回合只尝试一次，中途停止也不自动重试。补位和正常出招分别计数。缺少合法动作、快照不完整、重复技能编号等情况跳过，需人工接管。
+- 同一进程内同局、同阶段、同回合只尝试一次，中途停止也不自动重试。补位和正常出招分别计数。缺少合法动作、当前状态缺失、重复技能编号等情况跳过。若唯一缺失标记为「网络数据缺了一段」，仅在核对当前双方状态、我方队伍顺序、体力和合法动作后允许技能或换宠。控制台会提示历史缺段，模型判断仍可能受影响。
 - 收到对局结束或数据源断开事件会解除托管。只开一个助手和一个控制器。Ctrl+C 退出控制器。若异常退出，确认旧控制器已关闭后可移走 `.autobattle/listening`。运行期间 `.autobattle/latest.json` 仅保存最近一条动作事件，正常退出会清理。不要分享本地配置或日志。
 
 ## 离线测试

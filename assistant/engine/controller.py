@@ -167,11 +167,30 @@ class Pilot:
         battle = msg.get('battle') or {}
         bid = battle.get('battle_id')
         outcome = battle.get('result')
-        if not (self.loop and msg.get('type') == 'battle_snapshot' and msg.get('source') != 'screen'
-                and battle.get('rule_mode') == 'sports' and self.session == (False, bid)
-                and isinstance(outcome, dict) and outcome.get('winner') in ('player', 'enemy', 'draw')
-                and result.get('type') == 'end' and result.get('battle_id') == bid):
-            self.note('本局结束或通信中断，托管停止')
+        if not self.loop:
+            self.note('通信中断，托管停止' if msg.get('type') == 'source_lost' else '本局结束，托管停止')
+            self.stop.set()
+            return
+        reason = None
+        if msg.get('type') == 'source_lost':
+            if self.session:
+                stage = '选人中' if self.session[0] else '对局中'
+            else:
+                stage = '结算后' if self.finished and not self.queued_until else '等待开局时'
+            reason = stage + '通信中断'
+        elif (msg.get('type') != 'battle_snapshot' or msg.get('source') == 'screen'
+              or battle.get('rule_mode') != 'sports'):
+            reason = '结算来源或模式未核实'
+        elif not self.session or self.session[0]:
+            reason = '未绑定本局战斗，无法核实结算'
+        elif bid != self.session[1] or (result.get('type') == 'end' and result.get('battle_id') != bid):
+            reason = '结算局号不一致'
+        elif not isinstance(outcome, dict) or outcome.get('winner') not in ('player', 'enemy', 'draw'):
+            reason = '缺少有效胜负结果'
+        elif result.get('type') != 'end':
+            reason = '缺少结束回执'
+        if reason:
+            self.note(reason + '，连续练习已停止')
             self.stop.set()
             return
         self.finished.add(bid)
@@ -186,7 +205,10 @@ class Pilot:
         self.next_read = 0
         self.winner = outcome['winner']
         self.settled_pages.clear()
-        self.note(f'练习赛第 {len(self.finished)} 局已结算，' + ('保持暂停' if self.paused else '等待结果画面'))
+        if self.paused:
+            self.note(f'暂停 · 练习赛第 {len(self.finished)} 局已结算，保持暂停，按 F8 恢复')
+        else:
+            self.note(f'练习赛第 {len(self.finished)} 局已结算，等待结果画面')
         # Publish the new input phase only after discarding all last-game state.
         self.settle_until = time.perf_counter() + 45
 
@@ -230,11 +252,16 @@ class Pilot:
                 self.note('未核实本次练习赛匹配，连续练习已停止')
                 return
             self.queued_until = 0
-            self.note(f'已收到练习赛第 {len(self.finished) + 1} 局数据')
+            if not self.paused:
+                self.note(f'已收到练习赛第 {len(self.finished) + 1} 局数据')
         if self.session is not None:
             was_draft, old_id = self.session
             if bid != old_id or (draft and not was_draft):
-                self.note('对局已变化，托管停止')
+                if self.loop:
+                    reason = '对局局号变化' if bid != old_id else '战斗中收到选人数据'
+                    self.note(reason + '，未收到本局结束回执，连续练习已停止')
+                else:
+                    self.note('对局已变化，托管停止')
                 self.stop.set()
                 return
         self.session = (draft, bid)

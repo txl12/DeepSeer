@@ -104,23 +104,52 @@ class PracticeLoop(unittest.TestCase):
             self.send(*pair(winner='player'))
             self.p.tick()
             self.assertTrue(self.p.stop.is_set())
+            self.assertEqual(self.p.status, '本局结束，托管停止')
             self.assertLessEqual(len(self.d.queues), 1)
             self.d.settle.assert_not_called()
 
     def test_unsafe_or_unrelated_end(self):
         m, r = pair(winner='player')
-        for message, reply in [
-                (dict(type='source_lost'), {}),
-                pair(8, winner='enemy'), pair(winner='unknown'),
-                (m, dict(r, battle_id=8)), (m, dict(type='stop')),
-                (dict(m, source='screen'), r), (pair()[0], r),
-                (dict(m, battle=dict(m['battle'], rule_mode='wild')), r)]:
+        for (message, reply), reason in [
+                ((dict(type='source_lost'), {}), '对局中通信中断'),
+                (pair(8, winner='enemy'), '结算局号不一致'),
+                (pair(winner='unknown'), '缺少有效胜负结果'),
+                ((m, dict(r, battle_id=8)), '结算局号不一致'),
+                ((m, dict(type='stop')), '缺少结束回执'),
+                ((dict(m, source='screen'), r), '结算来源或模式未核实'),
+                ((pair()[0], r), '缺少有效胜负结果'),
+                ((dict(m, battle=dict(m['battle'], rule_mode='wild')), r), '结算来源或模式未核实'),
+                (pair(8), '对局局号变化'),
+                (pair(factory=draft), '战斗中收到选人数据')]:
             self.begin()
             self.send(message, reply)
             self.p.tick()
             self.assertTrue(self.p.stop.is_set())
+            self.assertIn(reason, self.p.status)
+            self.assertIn('连续练习已停止', self.p.status)
             self.d.settle.assert_not_called()
             self.assertEqual(len(self.d.queues), 1)
+
+    def test_source_lost_after_settlement_stops_before_queue(self):
+        self.begin()
+        self.send(*pair(winner='player'))
+        self.send(dict(type='source_lost'), dict(type='stop'))
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertIn('结算后通信中断', self.p.status)
+        self.d.settle.assert_not_called()
+        self.assertEqual(len(self.d.queues), 1)
+
+    def test_draft_received_while_paused_does_not_announce_restart(self):
+        self.boot()
+        self.p.tick()
+        self.d.keys.add(F9)
+        self.p.tick()
+        self.d.keys.clear()
+        self.send(*pair(factory=draft))
+        self.assertEqual(self.p.status, '暂停 · F9')
+        self.assertTrue(self.p.paused)
+        self.assertFalse(self.p.pending)
 
     def test_must_have_clicked_practice_before_play(self):
         self.boot()
@@ -148,6 +177,8 @@ class PracticeLoop(unittest.TestCase):
         self.d.keys.clear()
         self.send(*pair(winner='player'))
         self.p.tick()
+        self.assertTrue(self.p.status.startswith('暂停 · '))
+        self.assertIn('保持暂停', self.p.status)
         self.d.settle.assert_not_called()
         self.d.keys.add(F8)
         self.p.tick()

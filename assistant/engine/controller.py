@@ -12,6 +12,7 @@ from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board
                     ranked_button, visible_round)
 
 F8, F9 = 0x77, 0x78
+ROUND_POLL = .32
 
 
 class Halt(Exception):
@@ -199,7 +200,7 @@ class Pilot:
         if job is None:
             if self.started:
                 raise Halt()
-        elif job is not self.pending or time.perf_counter()-job[1] > 20:
+        elif job is not self.pending or self.sync.gap or time.perf_counter()-job[1] > 20:
             raise Halt()
         return True
 
@@ -211,7 +212,7 @@ class Pilot:
         now = time.perf_counter()
         if now < self.next_read:
             return
-        self.next_read = now + .32
+        self.next_read = now + ROUND_POLL
 
         def idle():
             self.check_window()
@@ -289,9 +290,6 @@ class Pilot:
         plan = job[0]
         try:
             self.guard(job)
-            if self.sync.gap:
-                self.note(self.sync.gap)
-                return
             if self.reported_gap:
                 self.show_gap()
             if plan.key in self.sent:
@@ -305,7 +303,7 @@ class Pilot:
                 self.note(self.blocked)
         except Halt:
             if job is self.pending and not self.paused:
-                self.note('本回合面板未就绪或已超时')
+                self.note(self.sync.gap or '本回合面板未就绪或已超时')
         finally:
             if job is self.pending:
                 self.pending = None
@@ -508,14 +506,22 @@ class Desktop:
         note(f'已点击{name}匹配，本次不再排队')
         return True
 
-    def wait_panel(self, guard, detect, timeout=18):
-        deadline = time.perf_counter() + timeout
+    def wait_panel(self, guard, detect, timeout=18, *, obsolete=None):
+        start = time.perf_counter()
+        deadline = start + timeout
+        next_read = start + ROUND_POLL
         previous = None
         while time.perf_counter() < deadline:
             image = self.frame(guard)
             found = detect(image)
             if found and found == previous:
                 return image, found
+            # Keep sampling while the controls are absent or flickering.
+            # Reuse this frame and leave the two-frame fast path untouched.
+            if obsolete and time.perf_counter() >= next_read:
+                next_read = time.perf_counter() + ROUND_POLL
+                if obsolete(image):
+                    return image, None
             previous = found
             time.sleep(.055)
         raise Halt()
@@ -581,26 +587,32 @@ class Desktop:
             return False
         return True
 
-    def ready_turn(self, plan, guard, menu, note):
+    def ready_turn(self, plan, guard, menu, note, *, timeout=18):
         # The server can settle a turn several seconds before Unity finishes
         # playing the animation. Never throw away the upcoming turn for this.
-        deadline = time.perf_counter() + 18
-        ahead = None
+        deadline = time.perf_counter() + timeout
+        shown = None
+
+        def obsolete(image, *, strict=False):
+            nonlocal shown
+            previous = shown
+            shown = self.read_turn(image, guard, strict=strict)
+            if shown and shown > plan.server_round and shown == previous:
+                note(f'画面第 {shown} 回合，已丢弃第 {plan.server_round} 回合旧建议')
+                return True
+            return False
+
         while time.perf_counter() < deadline:
             guard()
-            image, panel = self.wait_panel(guard, menu, timeout=deadline-time.perf_counter())
-            if not plan.server_round:
+            image, panel = self.wait_panel(guard, menu, timeout=deadline-time.perf_counter(),
+                                           obsolete=obsolete if plan.server_round else None)
+            if not panel or not plan.server_round:
                 return panel
-            shown = self.read_turn(image, guard, strict=True)
+            if obsolete(image, strict=True):
+                return None
             if shown == plan.server_round:
                 return panel
-            if shown and shown > plan.server_round:
-                if shown == ahead:
-                    note(f'画面第 {shown} 回合，已丢弃第 {plan.server_round} 回合旧建议')
-                    return None
-                ahead = shown
-            else:
-                ahead = None
+            if not shown or shown < plan.server_round:
                 note(f'动画还在第 {shown} 回合，等待第 {plan.server_round} 回合'
                      if shown else f'暂未识别回合，等待第 {plan.server_round} 回合')
             time.sleep(.08)
@@ -609,9 +621,12 @@ class Desktop:
     def open_bench(self, plan, panel, guard, note):
         if panel == 'bench':
             return True
+
+        def bench(image):
+            return bar(pixels(image)) == 'bench'
+
         if plan.phase == 'replace':
-            self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
-            return True
+            return bool(self.ready_turn(plan, guard, bench, note, timeout=3))
         for attempt in range(2):
             self.tap((1380, 818), guard)
             note('重试打开精灵栏' if attempt else '已点击精灵，等待换宠面板')
@@ -623,7 +638,11 @@ class Desktop:
                 panel = bar(pixels(image))
                 consecutive = consecutive + 1 if panel == 'bench' else 0
                 if consecutive == 2:
-                    return True
+                    # The turn may have changed while opening the bench.
+                    # Recover from a transient OCR miss without toggling it.
+                    if self.read_turn(image, guard, strict=True) == plan.server_round:
+                        return True
+                    return bool(self.ready_turn(plan, guard, bench, note, timeout=1))
             if panel != 'skills' or not self.same_round(image, plan, guard, note):
                 return False
         note('精灵栏未打开，未点击头像')

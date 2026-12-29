@@ -1082,7 +1082,14 @@ if __name__ == '__main__':
     own_resistance = Own(args.logs, session.rt.pool.cfg)
     print(json.dumps(dict(type='ready', version=session.rt.version)), flush=True)
     source = args.replay.open(encoding='utf-8') if args.replay else sys.stdin
+    publish = None
+    if not args.replay and args.progress and args.logs.resolve() == Path(__file__).resolve().parents[1] / 'logs':
+        from autobattle import publish
     for line in source:
+        received = perf_counter()
+        obj = {}
+        if publish:
+            publish(received, {}, {})
         if look:
             look.cancel()
         try:
@@ -1100,6 +1107,8 @@ if __name__ == '__main__':
             reason = look.skip(response, session) if look else unavailable
             response = {**response, **({'forecast_skip': reason} if reason else {'forecast_seconds': look.limit})}
         original = response
+        if publish:
+            publish(received, obj, original)
         if response.get('phase') == 'replace':
             response = {**response, 'phase': 'fight'}
         try:

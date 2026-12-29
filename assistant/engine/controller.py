@@ -1,0 +1,219 @@
+"""Run with a separate Windows Python process. No interaction until explicitly armed."""
+import argparse
+import ctypes as c
+from ctypes import wintypes as w
+import json
+import time
+
+from autobattle import HOME, EVENT
+
+PROFILE = HOME / 'buttons.json'
+MAX_AGE = 4.0
+
+
+class Desktop:
+    def __init__(self):
+        u = self.u = c.WinDLL('user32', use_last_error=True)
+        u.GetForegroundWindow.restype = w.HWND
+        u.WindowFromPoint.argtypes = [w.POINT]
+        u.WindowFromPoint.restype = w.HWND
+        u.GetAncestor.argtypes = [w.HWND, w.UINT]
+        u.GetAncestor.restype = w.HWND
+        u.GetWindowTextW.argtypes = u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
+        u.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+        u.ClientToScreen.argtypes = u.ScreenToClient.argtypes = [w.HWND, c.POINTER(w.POINT)]
+        u.GetDC.argtypes = [w.HWND]
+        u.GetDC.restype = w.HDC
+        u.ReleaseDC.argtypes = [w.HWND, w.HDC]
+        self.pixel = c.windll.gdi32.GetPixel
+        self.pixel.argtypes = [w.HDC, c.c_int, c.c_int]
+        u.SetProcessDPIAware()
+
+    def down(self, vk):
+        return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
+
+    def window(self):
+        u = self.u
+        hwnd = u.GetForegroundWindow()
+        title, cls, rect = c.create_unicode_buffer(1024), c.create_unicode_buffer(256), w.RECT()
+        if not (hwnd and u.GetWindowTextW(hwnd, title, len(title))
+                and u.GetClassNameW(hwnd, cls, len(cls)) and u.GetClientRect(hwnd, c.byref(rect))):
+            return None, None
+        return hwnd, [title.value, cls.value, rect.right, rect.bottom]
+
+    def point(self, hwnd, size, xy=None):
+        u, p = self.u, w.POINT()
+        if xy is None:
+            if not u.GetCursorPos(c.byref(p)) or not u.ScreenToClient(hwnd, c.byref(p)):
+                raise RuntimeError('不能读取鼠标坐标')
+        else:
+            p.x, p.y = xy
+        if not (0 <= p.x < size[-2] and 0 <= p.y < size[-1]):
+            raise RuntimeError('坐标超出游戏窗口')
+        client = [p.x, p.y]
+        if (not u.ClientToScreen(hwnd, c.byref(p))
+                or u.GetAncestor(u.WindowFromPoint(p), 2) != hwnd):
+            raise RuntimeError('目标被遮挡')
+        return client, p
+
+    def color(self, point):
+        dc = self.u.GetDC(None)
+        try:
+            rgb = self.pixel(dc, point.x, point.y)
+            if rgb < 0:
+                raise RuntimeError('无法检查按钮颜色')
+            return [(rgb >> shift) & 255 for shift in (0, 8, 16)]
+        finally:
+            self.u.ReleaseDC(None, dc)
+
+    def click(self, hwnd, size, step, valid):
+        _, p = self.point(hwnd, size, step['xy'])
+        if step.get('guard'):
+            xy, expected = step['guard']
+            actual = self.color(self.point(hwnd, size, xy)[1])
+            if any(abs(a - b) > 18 for a, b in zip(expected, actual)):
+                raise RuntimeError('界面颜色变化')
+        if any(self.down(k) for k in (1, 2, 16, 17, 18)) or not self.u.SetCursorPos(p.x, p.y):
+            raise RuntimeError('鼠标或修饰键被占用')
+        cursor = w.POINT()
+        if (not valid() or self.window() != (hwnd, size) or not self.u.GetCursorPos(c.byref(cursor))
+                or (cursor.x, cursor.y) != (p.x, p.y)
+                or self.u.GetAncestor(self.u.WindowFromPoint(cursor), 2) != hwnd):
+            raise RuntimeError('操作已取消')
+        self.u.mouse_event(2, 0, 0, 0, 0)
+        self.u.mouse_event(4, 0, 0, 0, 0)
+
+
+def record(desktop, profile, key):
+    print('切到游戏。F5 可取一个稳定颜色作下一步校验，F6 记下点击位置，F7 保存，F9 放弃。')
+    steps, guard = [], None
+    while True:
+        time.sleep(.03)
+        if desktop.down(0x78):
+            return
+        if desktop.down(0x76) and steps:
+            profile['buttons'][key] = steps
+            temp = PROFILE.with_suffix('.tmp')
+            temp.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding='utf-8')
+            temp.replace(PROFILE)
+            print('已保存', key, len(steps), '步')
+            return
+        vk = next((v for v in (0x74, 0x75) if desktop.down(v)), None)
+        if not vk:
+            continue
+        hwnd, size = desktop.window()
+        if not hwnd or size != profile.setdefault('window', size):
+            raise RuntimeError('窗口与原配置不一致')
+        xy, point = desktop.point(hwnd, size)
+        if vk == 0x74:
+            guard = [xy, desktop.color(point)]
+            print('颜色检查点', xy)
+        else:
+            steps.append(dict(xy=xy, guard=guard))
+            guard = None
+            print('第', len(steps), '步', xy)
+        while desktop.down(vk):
+            time.sleep(.02)
+
+
+def latest():
+    try:
+        return json.loads(EVENT.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def execute(event, profile, desktop, hwnd, seen, valid):
+    plan = event['plan']
+    token = tuple(plan['token'])
+    if token in seen:
+        return
+    steps = next((profile['buttons'][k] for k in plan['keys'] if k in profile['buttons']), None)
+    if not steps:
+        raise RuntimeError('未录制该动作')
+    seen.add(token)  # Even a partially executed sequence must never restart.
+    for step in steps:
+        deadline = time.perf_counter() + .35
+        while time.perf_counter() < deadline:
+            if not valid():
+                raise RuntimeError('已停止或建议失效')
+            time.sleep(.02)
+        desktop.click(hwnd, profile['window'], step, valid)
+    print('已发送点击，等待游戏结算', flush=True)
+
+
+def run(desktop, profile, live):
+    seen = set()
+    hwnd = previous = None
+    armed = time.perf_counter()
+    held = desktop.down(0x77)
+    print('仅预览' if not live else '切到目标游戏窗口按 F8 启用，F9 停止。只执行启用后收到的新建议。')
+    while True:
+        time.sleep(.03)
+        pressed = desktop.down(0x77)
+        if desktop.down(0x78) or (hwnd and desktop.window() != (hwnd, profile['window'])):
+            if hwnd:
+                print('已暂停')
+            hwnd = None
+        elif live and pressed and not held:
+            target, size = desktop.window()
+            if target and size == profile['window']:
+                hwnd, armed = target, time.perf_counter()
+                print('已启用')
+            else:
+                print('窗口标题、类型或尺寸不匹配')
+        held = pressed
+        event = latest()
+        if event == previous:
+            continue
+        previous = event
+        if event.get('end'):
+            hwnd = None
+            print('对局结束或数据中断，已停止')
+        if not event.get('plan') or event['at'] < armed:
+            continue
+        plan = event['plan']
+        print(plan['token'][1:], plan['label'], plan['keys'], flush=True)
+        if not hwnd:
+            continue
+
+        def valid():
+            return (not desktop.down(0x78) and desktop.window() == (hwnd, profile['window'])
+                    and 0 <= time.perf_counter() - event['at'] <= MAX_AGE and latest() == event)
+        try:
+            execute(event, profile, desktop, hwnd, seen, valid)
+        except RuntimeError as error:
+            hwnd = None
+            print('已暂停', error)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--record', metavar='KEY')
+    mode.add_argument('--live', action='store_true')
+    args = parser.parse_args()
+    HOME.mkdir(exist_ok=True)
+    desktop = Desktop()
+    profile = json.loads(PROFILE.read_text(encoding='utf-8')) if PROFILE.exists() else {'buttons': {}}
+    if args.record:
+        return record(desktop, profile, args.record)
+    if args.live and not profile['buttons']:
+        parser.error('请先用 --record 录制动作')
+    lock = HOME / 'listening'
+    try:
+        lock.touch(exist_ok=False)
+    except FileExistsError:
+        parser.error('已有控制器，若上次异常退出请先确认已关闭并删除 .autobattle/listening')
+    try:
+        run(desktop, profile, args.live)
+    finally:
+        lock.unlink(missing_ok=True)
+        EVENT.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

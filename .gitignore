@@ -6,3 +6,4 @@ temp/
 *.sqlite
 *.sqlite3
 *.etl
+.autobattle/

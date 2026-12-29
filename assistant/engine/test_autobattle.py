@@ -10,7 +10,7 @@ from unittest.mock import patch
 from autobattle import plan_for, receipt, start_auto
 from controller import BlockedInput, Desktop, Pilot, F9, Halt, WindowInput
 from vision import bar, competitive, medicine
-from autobattle import take_request, display_round
+from autobattle import clock_correction, completed_rounds, decision_round, display_round, take_request
 from vision import practice_banner, ranked_button, visible_round, draft_question
 
 
@@ -78,6 +78,30 @@ class Plans(unittest.TestCase):
         self.assertEqual((shown['turn'], shown['record_turn'], r['turn']), (6, 4, 4))
         self.assertEqual(plan_for(m, shown), plan_for(m, r))
         self.assertEqual(plan_for(m, r).server_round, 6)
+        self.assertEqual(completed_rounds(b['turns']), 5)
+        self.assertIs(display_round(m, shown), shown)
+        stop = display_round(m, dict(type='stop', status='等待结算', curve=r['curve']))
+        self.assertEqual([p['turn'] for p in stop['curve']], [1, 2, 3, 6])
+        self.assertEqual(display_round(m, dict(type='end', turn=3))['turn'], 5)
+
+    def test_engine_clock_skips_missing_receipts_but_preserves_replacement(self):
+        history = [dict(turn=i, server_round=n) for i, n in enumerate(
+            (k for k in range(1, 35) if k not in {16, 21, 24}), 1)]
+        self.assertEqual(len(history), 31)
+        self.assertEqual(completed_rounds(history), 34)
+        self.assertEqual([decision_round(history, i) for i in (16, 17, 21, 23, 31)],
+                         [16, 18, 23, 26, 34])
+        self.assertEqual(clock_correction(dict(round=15, replace=[]), 16, 15), 16)
+        for settled, dense, clock, replacing in [(28, 25, 27, ['player']), (10, 10, 9, ['enemy']),
+                                                  (28, 25, 28, []), (0, 0, 0, [])]:
+            self.assertIsNone(clock_correction(dict(round=clock, replace=replacing), settled, dense))
+
+    def test_missing_or_invalid_round_is_not_used_as_a_clock(self):
+        self.assertEqual(completed_rounds([]), 0)
+        for n in [True, 0, -1, 1, 3.5, None, '14', 2**31]:
+            self.assertEqual(completed_rounds([{}, dict(server_round=n)]), 2)
+        response = dict(type='stop', status='快照损坏')
+        self.assertIs(display_round(dict(type='battle_snapshot', battle=None), response), response)
 
     def test_group_and_echo(self):
         for phase, slots in [('ban', (12, 11, 10)), ('starter', (12,)),

@@ -130,14 +130,28 @@ def current_valid(live):
     return True
 
 
+def settlement_round(record, index):
+    """A missing receipt advances the game clock but leaves no history row."""
+    value = record.get('server_round')
+    return value if positive(value) and index <= value < 2**31 else index
+
+
+def completed_rounds(history):
+    return settlement_round(history[-1], len(history)) if history else 0
+
+
+def clock_correction(pre, completed, dense):
+    # A normal KO can leave the simulator one step short until its forced
+    # replacement completes. Its clock must finish that step on its own.
+    if completed > dense and not pre['replace'] and pre['round'] != completed:
+        return completed
+    return None
+
+
 def decision_round(history, turn):
     """History is indexed by receipt order. Network gaps skip server rounds."""
-    if turn == 1:
-        return 1
-    if positive(turn) and turn - 2 < len(history):
-        previous = history[turn - 2].get('server_round')
-        if positive(previous):
-            return previous + 1
+    if positive(turn) and 1 < turn <= len(history) + 1:
+        return settlement_round(history[turn-2], turn-1) + 1
     return turn
 
 
@@ -174,20 +188,21 @@ class RoundSync:
 
 def display_round(msg, result):
     """Only translate presentation fields. The model still indexes dense history."""
-    if msg.get('type') != 'battle_snapshot' or result.get('type') not in ('advice', 'end'):
+    if (msg.get('type') != 'battle_snapshot' or not isinstance(msg.get('battle'), dict)
+            or result.get('type') not in ('advice', 'stop', 'end') or 'record_turn' in result):
         return result
     history = msg['battle'].get('turns', [])
+    if not isinstance(history, list) or not all(isinstance(r, dict) for r in history):
+        return result
+    shown = result
     idx = result.get('turn')
-    if not positive(idx) or not isinstance(history, list) or not all(isinstance(r, dict) for r in history):
-        return result
-    if result['type'] == 'end':
-        turn = history[-1].get('server_round') if history else idx
-    else:
-        turn = decision_round(history, idx)
-    if not positive(turn) or turn == idx:
-        return result
-    shown = dict(result, record_turn=idx, turn=turn)
-    if 'curve' in shown:
+    if positive(idx):
+        turn = (completed_rounds(history) if history and result['type'] == 'end'
+                else decision_round(history, idx))
+        if turn != idx:
+            shown = dict(result, record_turn=idx, turn=turn)
+    if shown.get('curve') and completed_rounds(history) > len(history):
+        shown = dict(shown)
         shown['curve'] = [dict(p, turn=decision_round(history, p['turn'])) for p in shown['curve']]
     return shown
 

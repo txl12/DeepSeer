@@ -9,6 +9,7 @@ import sys
 import threading
 from pathlib import Path
 from time import perf_counter
+from autobattle import completed_rounds
 import numpy as np
 from model import load_checkpoint
 from draft import Draft
@@ -655,7 +656,7 @@ class Runtime:
                     self.used_live[self.pool.items.index(hit['item_id'])] += 1
         if any((rec.get('turn') != n for n, rec in enumerate(b['turns'], 1))):
             missing(list(range(2652, 2660)), None, '历史缺回执，仅计已公开的阵亡和用药')
-        self.turn_live = len(b['turns'])
+        self.turn_live = completed_rounds(b['turns'])
 
     def frame(self, state, live, board):
         current = self.call(view=True, profiles_live=self.profiles_live, used_live=self.used_live, pending_enemy=state['enemy'].get('hp') == 0, visible_buffs=[state[s].get('buffs', {}) for s in SIDES])

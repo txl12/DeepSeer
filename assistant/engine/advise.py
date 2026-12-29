@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 from time import perf_counter
+from autobattle import clock_correction, completed_rounds, display_round, settlement_round
 from signs85 import NAMES, STAR_STATUS, phase_signs
 import buffs85
 import hud110
@@ -479,6 +480,7 @@ class Session:
     def settle(self, rec):
         rt = self.rt
         t = rec['turn']
+        settled = settlement_round(rec, t)
         notes = []
         truth = safe_state(rec.get('state'), notes, '结算')
         self.replace(rec.get('replacements'), t)
@@ -503,8 +505,13 @@ class Session:
             if side in self.pre['replace'] and 'skill_id' in acts.get(side, {}) and (entry.get('pet_id') == self.pre[side]['pet_id'] == 3577) and (entry.get('hp') == self.pre[side]['hp'] == 0):
                 revived[side] = dict(pet_id=entry['pet_id'], hp=1)
         if revived:
-            self.pre = rt.sync(revived, round_no=t - 1)
+            self.pre = rt.sync(revived, round_no=settled - 1)
             notes.append('补位后已实际出招，按圣光祝福保留 1 点体力')
+        elif clock_correction(self.pre, settled - 1, t - 1) is not None:
+            # Advance the clock before replaying this known action. Do not
+            # synthesize the missing moves or reset a pending KO replacement.
+            self.pre = rt.sync({}, round_no=settled - 1)
+            notes.append('结算跳号，已按服务器回合校时')
         click = actions([rec.get('clicked')])
         clicked = click[0] if click else None
         causes = []
@@ -561,7 +568,7 @@ class Session:
             if note:
                 observations.append(note)
         self.write('settle', t, panel123=rt.match123.describe(truth), observations=observations, actions=acts, labels=labels, clicked=clicked, clicked_label=title(rt, clicked) if clicked else None, notes=self.recent, lost=lost, diff=diff, events=pred.get('events', []), observed=truth, predicted={s: {k: pred[s][k] for k in truth[s] if k in pred[s]} for s in SIDES})
-        self.pre = rt.sync(truth, round_no=t if not pred['player'] else None)
+        self.pre = rt.sync(truth, round_no=settled if not pred['player'] else None)
         self.history.append(rec)
 
     def reset(self, b):
@@ -782,8 +789,9 @@ class Session:
             if winner:
                 return self.end(len(history), winner)
             t = len(history) + 1
+            completed = completed_rounds(history)
             limit = self.pre['max_rounds']
-            if exhausted or 0 < limit <= len(history):
+            if exhausted or 0 < limit <= completed:
                 return self.stop('等待对局结算', t)
             if self.advance_only:
                 self.pending_gap |= '历史结算不全' in notes
@@ -856,7 +864,9 @@ class Session:
             go = switchable(actions(live.get('legal_actions')), history)
             if go is not None:
                 state['player']['switchable'] = go
-            self.pre = rt.sync(state, live=True, round_no=len(history) if self.pending_gap or '历史结算不全' in notes else None)
+            repair = self.pending_gap or '历史结算不全' in notes
+            correction = completed if repair else clock_correction(self.pre, completed, len(history))
+            self.pre = rt.sync(state, live=True, round_no=correction)
             self.pending_gap = False
             notes.extend(rt.soul_notes(self.pre))
             phase = 'replace' if not state['player']['hp'] or all(('to_pet_id' in v for v in legal)) else 'fight'
@@ -1091,6 +1101,7 @@ if __name__ == '__main__':
         traceback.print_exc(file=sys.stderr)
     print(json.dumps(dict(type='ready', version=session.rt.version)), flush=True)
     source = args.replay.open(encoding='utf-8') if args.replay else sys.stdin
+    live_display = args.progress and not args.replay and args.logs.resolve() == Path(__file__).resolve().parents[1] / 'logs'
     for line in source:
         received = perf_counter()
         obj = {}
@@ -1115,6 +1126,8 @@ if __name__ == '__main__':
         if pilot:
             pilot.observe(obj, response, received)
             response = pilot.present(obj, response)
+        elif live_display:
+            response = display_round(obj, response)
         forecast_response = response
         if response.get('phase') == 'replace':
             response = {**response, 'phase': 'fight'}

@@ -241,6 +241,20 @@ class RetryTests(unittest.TestCase):
                                         for swipe in (False, False, True, False, False)])
         self.assertIn('上限', self.desk.messages[-1])
 
+    def test_waits_for_animation_and_rejects_past_rounds(self, sleep):
+        d = self.desk
+        m, r = fight('switch', to_pet_id=4)
+        m['battle']['turns'].append(dict(turn=1, server_round=6))
+        m['battle']['_live']['round'] = r['turn'] = 2
+        plan = plan_for(m, r)
+        self.assertEqual(plan.server_round, 7)
+        with patch.object(d, 'wait_panel', return_value=(None, 'skills')), patch.object(
+                d, 'read_turn', side_effect=[6, None, 7, 8]) as read:
+            self.assertEqual(d.ready_turn(plan, lambda: True, None, d.messages.append), 'skills')
+            self.assertEqual(read.call_count, 3)
+            self.assertIsNone(d.ready_turn(plan, lambda: True, None, d.messages.append))
+        self.assertFalse(d.taps)
+
     def test_closed_panel_never_retries(self, sleep):
         with patch('controller.bar', return_value='skills'):
             self.switch()
@@ -317,7 +331,7 @@ class Layout(unittest.TestCase):
                 self.view = self
                 self.swipes = []
 
-            def wait_panel(self, *args):
+            def wait_panel(self, *args, **kwargs):
                 return None, 'skills'
 
             def frame(self, guard):

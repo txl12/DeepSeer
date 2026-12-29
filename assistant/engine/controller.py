@@ -410,20 +410,42 @@ class Desktop:
             time.sleep(.39)
         note(f'{plan.phase} 确认框未通过检查，等待回执')
 
-    def same_round(self, image, plan, guard, note, *, strict=False):
-        if not plan.server_round:
-            return not strict
+    def read_turn(self, image, guard, *, strict=False):
         for scale in ((4, 3) if strict else (4,)):
             shown = visible_round(self.view.read(image, (737, 74, 860, 112), scale))
             guard()
             if shown:
-                if shown == plan.server_round:
-                    return True
-                note(f'画面第 {shown} 回合，建议第 {plan.server_round} 回合，已丢弃过期建议')
-                return False
-        if strict:
-            note('无法复核当前回合，停止重试')
-        return not strict
+                return shown
+        return None
+
+    def same_round(self, image, plan, guard, note):
+        shown = self.read_turn(image, guard, strict=True)
+        if not shown or shown != plan.server_round:
+            note('当前画面无法确认为建议回合，停止重试')
+            return False
+        return True
+
+    def ready_turn(self, plan, guard, menu, note):
+        # The server can settle a turn several seconds before Unity finishes
+        # playing the animation. Never throw away the upcoming turn for this.
+        deadline = time.perf_counter() + 18
+        waiting = False
+        while time.perf_counter() < deadline:
+            guard()
+            image, panel = self.wait_panel(guard, menu, timeout=deadline-time.perf_counter())
+            if not plan.server_round:
+                return panel
+            shown = self.read_turn(image, guard, strict=waiting)
+            if shown == plan.server_round or (shown is None and not waiting):
+                return panel
+            if shown and shown > plan.server_round:
+                note(f'画面第 {shown} 回合，已丢弃第 {plan.server_round} 回合旧建议')
+                return None
+            if not waiting:
+                note(f'动画还在第 {shown} 回合，等待第 {plan.server_round} 回合')
+                waiting = True
+            time.sleep(.08)
+        raise Halt()
 
     def open_bench(self, plan, panel, guard, note):
         if panel == 'bench':
@@ -443,7 +465,7 @@ class Desktop:
                 consecutive = consecutive + 1 if panel == 'bench' else 0
                 if consecutive == 2:
                     return True
-            if panel != 'skills' or not self.same_round(image, plan, guard, note, strict=True):
+            if panel != 'skills' or not self.same_round(image, plan, guard, note):
                 return False
         note('精灵栏未打开，未点击头像')
         return False
@@ -458,7 +480,7 @@ class Desktop:
                 image = self.frame(guard)
                 if bar(pixels(image)) != 'bench':
                     return
-                if not self.same_round(image, plan, guard, note, strict=True):
+                if not self.same_round(image, plan, guard, note):
                     return
                 if bar(pixels(self.frame(guard))) != 'bench':
                     return
@@ -498,7 +520,7 @@ class Desktop:
             if sent:
                 if max(abs(a-b) for a, b in zip(xy, previous)) > 15:
                     return
-                if not self.same_round(image, plan, guard, note, strict=True):
+                if not self.same_round(image, plan, guard, note):
                     return
             if not countdown(pixels(self.frame(guard))):
                 return
@@ -527,8 +549,8 @@ class Desktop:
                     return 'skills'
             return None
 
-        image, panel = self.wait_panel(guard, menu)
-        if not self.same_round(image, plan, guard, note):
+        panel = self.ready_turn(plan, guard, menu, note)
+        if not panel:
             return
         if plan.kind == 'switch':
             if self.open_bench(plan, panel, guard, note):

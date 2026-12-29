@@ -1,6 +1,6 @@
 # 小窗与模型专用代码
 
-本分支提供 [Windows 单局助手和只读窗口监听](AUTO_BATTLE.md)。`Watch-Window.cmd` 可独立查看窗口状态和新增回执。实测当前客户端会忽略窗口消息坐标，纯句柄无法保证自动出招，未命中的点击会被拦截。
+本分支提供 [Windows 单局助手和只读窗口监听](AUTO_BATTLE.md)。`Watch-Window.cmd` 可独立查看窗口状态和新增回执。单局模式会移动系统鼠标，按 F9 暂停。使用 `AutoBattle-1600.cmd watch` 可手动开局，直接双击 `AutoBattle-1600.cmd` 会尝试匹配练习赛。
 
 这里对应 **DeepSeer V1.5-巴鲁斯-3304-thinking-preview-rev2**。预览版的新版小窗包含在 Windows 压缩包中。这里不含小窗和录制器的 C# 源码，也没有完整构建环境或可直接运行的入口。原版伊优与巴鲁斯的源码见 [balusi-v1.5.0](https://github.com/twangrbag/DeepSeer/tree/balusi-v1.5.0/assistant)。
 

@@ -1080,17 +1080,22 @@ if __name__ == '__main__':
     session.debug = args.debug
     from resist_own import Own
     own_resistance = Own(args.logs, session.rt.pool.cfg)
+    pilot = None
+    try:
+        from autobattle import start_auto
+        pilot = start_auto(args)
+        if pilot:
+            atexit.register(pilot.close)
+    except Exception:
+        import traceback
+        traceback.print_exc(file=sys.stderr)
     print(json.dumps(dict(type='ready', version=session.rt.version)), flush=True)
     source = args.replay.open(encoding='utf-8') if args.replay else sys.stdin
-    publish = None
-    if not args.replay and args.progress and args.logs.resolve() == Path(__file__).resolve().parents[1] / 'logs':
-        from autobattle import publish
-        publish(perf_counter(), {}, {'type':'ready'})
     for line in source:
         received = perf_counter()
         obj = {}
-        if publish:
-            publish(received, {}, {})
+        if pilot:
+            pilot.cancel()
         if look:
             look.cancel()
         try:
@@ -1108,8 +1113,8 @@ if __name__ == '__main__':
             reason = look.skip(response, session) if look else unavailable
             response = {**response, **({'forecast_skip': reason} if reason else {'forecast_seconds': look.limit})}
         original = response
-        if publish:
-            publish(received, obj, original)
+        if pilot:
+            pilot.observe(obj, original, received)
         if response.get('phase') == 'replace':
             response = {**response, 'phase': 'fight'}
         try:
@@ -1118,3 +1123,5 @@ if __name__ == '__main__':
             session.flush()
         if look:
             look.follow(line, original)
+    if pilot:
+        pilot.close()

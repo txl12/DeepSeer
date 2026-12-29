@@ -1,180 +1,251 @@
-"""Optional live advice bridge. The inference worker never generates input."""
-import json
-import os
-from pathlib import Path
+"""Convert one live competitive recommendation into bounded UI slots.
 
-HOME = Path(__file__).resolve().parents[1] / '.autobattle'
-EVENT = HOME / 'latest.json'
-FIELDS = {'skill': 'skill_id', 'switch': 'to_pet_id', 'item': 'item_id',
-          'pass': None, 'ban': 'catch_time', 'lineup': 'catch_time', 'starter': 'catch_time'}
+Only scalar IDs, indices and labels cross the inference/input thread boundary.
+This module knows nothing about pixels, windows or log files.
+"""
+from dataclasses import dataclass
 
-
-def positive(value):
-    return type(value) is int and value > 0
+DRAFT = ('ban', 'starter', 'lineup')
+FIELDS = {'skill': 'skill_id', 'switch': 'to_pet_id', 'item': 'item_id'}
+MEDICINES = frozenset((300018, 300749, 300750, 300751, 300861))
 
 
-def verified_team(battle):
+@dataclass(frozen=True)
+class Plan:
+    battle: int
+    phase: str
+    turn: int
+    kind: str
+    ids: tuple
+    slots: tuple
+    label: str
+    actor: int = 0
+
+    @property
+    def key(self):
+        # All bans / reserves are submitted as a group. A replacement and
+        # a subsequent skill can legitimately occur in the same turn.
+        return self.battle, self.phase, 0 if self.phase in DRAFT else self.turn
+
+
+def positive(n):
+    return type(n) is int and n > 0
+
+
+def team_slots(battle):
     player = battle['_live']['current']['player']
-    roster = [p['pet_id'] for p in battle.get('players', {}).get('player', {}).get('pets', [])]
-    bench = player.get('bench_hp', [])
-    if (len(roster) != 6 or len(set(roster)) != 6 or not all(map(positive, roster))
-            or roster != [p['pet_id'] for p in bench] or player['pet_id'] not in roster
-            # The recorder clears max_hp on defeated reserves (0/0).
-            or any(type(p.get('max_hp')) is not int or type(p.get('hp')) is not int
-                   or not 0 <= p['hp'] <= p['max_hp']
-                   or (p['max_hp'] == 0 and p['pet_id'] == player['pet_id']) for p in bench)
-            or bench[roster.index(player['pet_id'])]['hp'] != player.get('hp')):
-        return []
-    return roster
+    ids = [p['pet_id'] for p in battle['players']['player']['pets']]
+    bench = player['bench_hp']
+    if (len(ids) != 6 or len(set(ids)) != 6 or not all(map(positive, ids))
+            or ids != [p['pet_id'] for p in bench] or player['pet_id'] not in ids):
+        return None
+    for row in bench:
+        # A defeated reserve can be reported as 0/0.
+        if (type(row['hp']) is not int or type(row['max_hp']) is not int
+                or not 0 <= row['hp'] <= row['max_hp']):
+            return None
+        if row['pet_id'] == player['pet_id'] and row['hp'] != player['hp']:
+            return None
+    return {p['pet_id']: i for i, p in enumerate(bench, 1)
+            if p['hp'] > 0 and p['pet_id'] != player['pet_id']}
 
 
-def usable_gap(live, team, turn, kind):
-    # A historical transport gap may remain flagged on later full decisions.
-    # Never accept missing current fields, inferred moves, or incomplete rosters.
-    if (live.get('missing') != ['网络数据缺了一段'] or not team
-            or kind not in ('skill', 'switch', 'item') or live.get('round') != turn
-            or live.get('trigger') not in ('battle_begin', 'turn_end', 'decision', 'switch')):
+def draft_plan(bp, result):
+    phase, turn = result['phase'], result['turn']
+    if (bp['phase'] != phase or bp['session_id'] != result['battle_id']
+            or bp.get('partial') or bp.get('missing') or len(bp['my_bag']) != 12
+            or len(bp['opponent_pool']) != 12):
+        return None
+    bag = bp['opponent_pool'] if phase == 'ban' else bp['my_bag']
+    if sorted(p['slot'] for p in bag) != list(range(1, 13)):
+        return None
+    chosen = set()
+    if phase == 'ban':
+        chosen.update(bp.get('my_bans', []))
+        count = 3 - len(chosen)
+    elif phase == 'starter':
+        if bp.get('my_starter'):
+            return None
+        count = 1
+    else:
+        chosen.update([bp['my_starter'], *bp.get('my_lineup', [])])
+        count = 6 - len(chosen)
+    options = result['selection'] if phase == 'lineup' else result['top']
+    group = [a for a in options if a['catch_time'] not in chosen][:count]
+    if (count <= 0 or len(group) != count
+            or group[0]['catch_time'] != result['top'][0]['catch_time']):
+        return None
+    ids, slots = [], []
+    for a in group:
+        key = a['catch_time']
+        if a['action_type'] != phase or not positive(key):
+            return None
+        def lookup(rows):
+            matches = [p for p in rows if p['catch_time'] == key]
+            if len(matches) != 1 or matches[0]['pet_id'] != a['pet_id']:
+                raise ValueError('候选编号不一致')
+            return matches[0]
+        grid = lookup(result['grid'])
+        slot = grid['slot']
+        if (grid['banned'] or lookup(result['legal'])['action_type'] != phase
+                or not positive(slot) or slot > 12 or slot != lookup(bag)['slot'] or slot in slots):
+            return None
+        slots.append(slot)
+        ids.append(key)
+    return Plan(bp['session_id'], phase, turn, phase, tuple(ids), tuple(slots),
+                ' / '.join(a.get('label', phase) for a in group))
+
+
+def current_valid(live):
+    # A historical gap stays flagged in later full snapshots. Permit it only
+    # with complete current evidence. After a confirmed KO switch the recorder
+    # omits two status fields until settlement; do not infer any extra moves.
+    missing = set(live.get('missing', []))
+    if live.get('partial') and not missing:
+        return False
+    missing.discard('网络数据缺了一段')
+    active = live['current']['player']['pet_id']
+    replacement = (live['trigger'] == 'switch' and
+                   any(x.get('side') == 'player' and x.get('to_pet_id') == active
+                       for x in live.get('pending_switches', [])))
+    if missing and not (replacement and missing <= {'player.stages', 'player.statuses'}):
         return False
     for side in ('player', 'enemy'):
         pet = live['current'][side]
-        if (not positive(pet.get('pet_id')) or not positive(pet.get('max_hp'))
-                or type(pet.get('hp')) is not int or not 0 <= pet['hp'] <= pet['max_hp']
-                or pet.get('stages') is None or pet.get('statuses') is None):
+        if (not positive(pet['pet_id']) or not positive(pet.get('max_hp'))
+                or type(pet['hp']) is not int or not 0 <= pet['hp'] <= pet['max_hp']):
             return False
+        for key in ('stages', 'statuses'):
+            if pet.get(key) is None and f'{side}.{key}' not in missing:
+                return False
     return True
 
 
-def decision(msg, result):
-    if result.get('type') != 'advice' or msg.get('source') == 'screen':
+def battle_plan(battle, result):
+    live = battle['_live']
+    turn, phase = result['turn'], result['phase']
+    if (battle['battle_id'] != result['battle_id'] or battle.get('partial')
+            or battle.get('result') or live['round'] != turn
+            or len(battle['turns']) + 1 != turn
+            or live['trigger'] not in ('battle_begin', 'turn_end', 'decision', 'switch')
+            or 'visible_actions' in live or not current_valid(live)):
         return None
-    phase, turn, bid = result['phase'], result['turn'], result['battle_id']
-    if not positive(bid) or not positive(turn) or not result.get('top'):
+    player = live['current']['player']
+    team = team_slots(battle)
+    # Distinguish no remaining reserves from an inconsistent roster.
+    if team is None:
         return None
     best = result['top'][0]
     kind = best['action_type']
-    field = FIELDS[kind]
-    target = best[field] if field else None
-    if field and not positive(target):
+    if kind not in FIELDS or (phase == 'replace' and kind != 'switch'):
         return None
-
-    def unique(options):
-        return sum(a.get('action_type') == kind and
-                   (not field or a.get(field) == target) for a in options) == 1
-
-    if not unique(result['legal']):
+    target = best[FIELDS[kind]]
+    if not positive(target):
         return None
-    keys = []
-    gap = False
-    batch = []
-    if phase in ('ban', 'starter', 'lineup'):
-        bp = msg['bp']
-        if (msg['type'] != 'bp_snapshot' or bp['session_id'] != bid or bp.get('partial')
-                or bp['phase'] != phase or kind != phase):
+    for options in (live['legal_actions'], result['legal']):
+        if sum(a.get('action_type') == kind and a.get(FIELDS[kind]) == target for a in options) != 1:
             return None
-        rows = [p for p in result['grid'] if p['catch_time'] == target and not p['banned']]
-        if len(rows) != 1 or rows[0]['pet_id'] != best['pet_id']:
+    if kind == 'skill':
+        skills = player['skills']
+        positions = [i for i, sk in enumerate(skills, 1) if sk['id'] == target]
+        if (not player['hp'] or len(positions) != 1 or len(skills) != 5
+                or not positive(skills[positions[0]-1].get('pp'))):
             return None
-        slot = rows[0]['slot']
-        if type(slot) is not int or slot < 0:
+        slot = positions[0]
+    elif kind == 'switch':
+        if target not in team:
             return None
-        keys.append(f'{phase}:{slot}')
-        # The client submits the whole group, not a snapshot per mouse click.
-        if phase in ('ban', 'lineup'):
-            if phase == 'ban':
-                chosen = set(bp.get('my_bans', []))
-                options, count = result['top'], 3 - len(chosen)
-            else:
-                chosen = {bp.get('my_starter'), *bp.get('my_lineup', [])}
-                options, count = result.get('selection', []), 6 - len(chosen)
-            remaining = [p for p in options if p['catch_time'] not in chosen][:count]
-            if count > 1 and len(remaining) == count:
-                for option in remaining:
-                    matches = [p for p in result['grid'] if not p['banned']
-                               and p['catch_time'] == option['catch_time'] and p['pet_id'] == option['pet_id']]
-                    if (len(matches) != 1 or not any(a['action_type'] == phase and
-                            a['catch_time'] == option['catch_time'] for a in result['legal'])):
-                        return None
-                    batch.append(f"{phase}:{matches[0]['slot']}")
-                if batch[0] != keys[0] or len(set(batch)) != count:
-                    return None
-    elif phase in ('fight', 'replace'):
-        battle = msg['battle']
-        live = battle['_live']
-        if (msg['type'] != 'battle_snapshot' or battle['battle_id'] != bid
-                or battle.get('partial') or live.get('round', turn) != turn
-                or not unique(live['legal_actions']) or kind not in ('skill', 'switch', 'pass', 'item')
-                or (phase == 'replace' and kind != 'switch')):
-            return None
-        player = live['current']['player']
-        team = verified_team(battle)
-        gap = bool(live.get('partial') or live.get('missing'))
-        if gap and not usable_gap(live, team, turn, kind):
-            return None
-        if kind == 'skill':
-            skills = [s['id'] for s in player['skills']]
-            if skills.count(target) != 1 or not positive(player['pet_id']):
-                return None
-            if gap and (not player['hp'] or not positive(player['skills'][skills.index(target)].get('pp'))):
-                return None
-            keys = [f"skill:{player['pet_id']}:{target}", f"slot:{skills.index(target) + 1}"]
-        elif kind == 'switch':
-            if target == player['pet_id']:
-                return None
-            keys = [f"{'replace' if phase == 'replace' else 'switch'}:{target}"]
-            if team:
-                if target not in team or not player['bench_hp'][team.index(target)]['hp']:
-                    return None
-                keys.append(f'{phase}-bench:{team.index(target) + 1}')
-        elif kind == 'item':
-            if player.get('hp') == 0 or best.get('remaining') == 0:
-                return None
-            keys = [f'item:{target}']
-        else:
-            keys = ['pass']
+        slot = team[target]
     else:
+        if (not player['hp'] or target not in MEDICINES
+                or ('remaining' in best and not positive(best['remaining']))):
+            return None
+        # Item IDs are stable; the list of legal actions shrinks. The actual
+        # button must be resolved by ID from the UI layout, never by list index.
+        slot = target
+    return Plan(battle['battle_id'], phase, turn, kind, (target,), (slot,),
+                best.get('label', kind), player['pet_id'])
+
+
+def plan_for(msg, result):
+    if (result.get('type') != 'advice' or not result.get('top')
+            or not positive(result.get('battle_id')) or not positive(result.get('turn'))
+            or msg.get('source') == 'screen'):
         return None
-    plan = dict(token=[bid, phase, turn], keys=keys, label=best.get('label', kind))
-    if gap:
-        plan['network_gap'] = True
-    if phase in ('fight', 'replace'):
-        plan['actor'] = player['pet_id']
-    if batch:
-        plan['batch'] = batch
-    return plan
-
-
-def event_for(received, msg, result):
-    if result.get('type') == 'ready':
-        return dict(at=received, worker=os.getpid(), plan=None, ready=True)
-    plan = decision(msg, result)
-    data = dict(at=received, worker=os.getpid(), plan=plan, end=result.get('type') == 'end'
-                or msg.get('type') == 'source_lost')
-    if result.get('phase') == 'fight' and result.get('top') and result['top'][0]['action_type'] in ('item', 'pass'):
-        for candidate in result['top'][1:]:
-            if candidate['action_type'] in ('skill', 'switch'):
-                alternative = decision(msg, dict(result, top=[candidate]))
-                if alternative:
-                    data['alternative'] = alternative
-                    break
-        data['reason'] = '首选是道具或空过，预设未配置；无可执行备选时请手动操作'
-    elif not plan and result:
-        missing = msg.get('battle', {}).get('_live', {}).get('missing', [])
-        data['reason'] = result.get('status') or ('未通过校验 ' + '、'.join(missing)).strip()
-    return data
-
-
-def publish(received, msg, result):
-    # A single replaceable event, with no raw snapshot or history.
     try:
-        if not (HOME / 'listening').is_file():
-            return
-        try:
-            data = event_for(received, msg, result)
-        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
-            data = dict(at=received, worker=os.getpid(), plan=None, end=False, reason='快照字段不完整')
-        temp = HOME / f'{os.getpid()}.tmp'
-        temp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-        temp.replace(EVENT)
-    except (OSError, ValueError, TypeError, AttributeError):
-        # Controller failures must not interrupt the original assistant.
-        return
+        phase = result['phase']
+        if phase in DRAFT and msg.get('type') == 'bp_snapshot' and msg['bp'].get('rule_mode') == 'sports':
+            return draft_plan(msg['bp'], result)
+        if phase in ('fight', 'replace') and msg.get('type') == 'battle_snapshot' and msg['battle'].get('rule_mode') == 'sports':
+            return battle_plan(msg['battle'], result)
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return None
+    return None
+
+
+
+def receipt(plan, msg):
+    """Return a verdict only when the recorder has evidence for this action."""
+    if plan.phase in DRAFT:
+        bp = msg.get('bp', {})
+        if bp.get('session_id') != plan.battle:
+            return None
+        if plan.phase == 'starter':
+            if not bp.get('my_starter'):
+                return None
+            actual = {bp['my_starter']}
+        elif plan.phase == 'ban':
+            actual = set(bp.get('my_bans', []))
+            if len(actual) < 3:
+                return None
+        else:
+            actual = set(bp.get('my_lineup', []))
+            if len(actual) < 5:
+                return None
+        return '选人回执一致' if set(plan.ids) <= actual else '选人回执不同'
+    battle = msg.get('battle', {})
+    if battle.get('battle_id') != plan.battle:
+        return None
+    target = plan.ids[0]
+    live = battle.get('_live', {})
+    if (plan.phase == 'replace' and live.get('round') == plan.turn
+            and live.get('current', {}).get('player', {}).get('pet_id') == target):
+        return '补位已上场'
+    history = battle.get('turns', [])
+    if len(history) < plan.turn:
+        return None
+    record = history[plan.turn-1]
+    if record.get('turn') != plan.turn:
+        return None
+    if plan.phase == 'replace':
+        rows = [r for r in record.get('replacements', []) if r.get('side') == 'player']
+        if not rows:
+            return None
+        return '补位已上场' if rows[0].get('to_pet_id') == target else '补位回执不同'
+
+    def matches(action):
+        return (action and action.get('action_type') == plan.kind
+                and action.get(FIELDS[plan.kind]) == target)
+
+    clicked = record.get('clicked')
+    executed = next((a for a in record.get('actions', []) if a.get('side') == 'player'), None)
+    if clicked and not matches(clicked):
+        return '选择回执不同'
+    if matches(executed) and not executed.get('not_executed'):
+        return '选择及执行一致' if clicked else '执行一致（无选择回执）'
+    if matches(clicked):
+        return '选择一致，未按建议结算'
+    return '结算动作不同' if executed else None
+
+
+def start_auto(args):
+    """Opt-in only in the live release worker, never in the simulator/forecast."""
+    import os
+    from pathlib import Path
+    mode = os.environ.pop('DEEPSEER_AUTOPLAY', '')
+    root = Path(__file__).resolve().parents[1]
+    if (mode not in ('sports', 'sports-match') or args.replay or not args.progress
+            or args.logs.resolve() != root / 'logs'):
+        return None
+    from controller import Pilot
+    return Pilot(root, queue_match=mode == 'sports-match')

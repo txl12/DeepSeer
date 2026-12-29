@@ -3,6 +3,7 @@ import argparse
 import ctypes as c
 from ctypes import wintypes as w
 import json
+import sys
 import time
 
 from autobattle import HOME, EVENT
@@ -139,7 +140,6 @@ def execute(event, profile, desktop, hwnd, seen, valid):
                 raise RuntimeError('已停止或建议失效')
             time.sleep(.02)
         desktop.click(hwnd, profile['window'], step, valid)
-    print('已发送点击，等待游戏结算', flush=True)
 
 
 def run(desktop, profile, live):
@@ -213,6 +213,8 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.stdout.reconfigure(encoding='utf-8', line_buffering=True)
+    sys.stderr.reconfigure(encoding='utf-8')
     try:
         main()
     except KeyboardInterrupt:

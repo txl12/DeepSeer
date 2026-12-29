@@ -11,6 +11,7 @@ from autobattle import HOME, EVENT
 
 PROFILE = HOME / 'buttons.json'
 MAX_AGE = 4.0
+PANEL_TIMEOUT = 20.0
 
 
 def seer_buttons():
@@ -42,6 +43,13 @@ def panel_matches(panel, rgb):
             return b > 140 and b - r > 55 and b > g
         return all(sum(any(frame(x, y) for y in range(411, 416))
                        for x in row) >= 2 for row in ((130, 300, 460, 620), (924, 1080, 1250, 1400)))
+    # During the previous turn's animation even the disabled bar is blue.
+    # Wait for white digits inside the central dark countdown disk.
+    if sum(max(rgb(x, 292)) < 170 for x in (752, 760, 840, 848)) < 3:
+        return False
+    if sum(min(rgb(x, y)) > 218 for y in (264, 278, 292, 308, 320)
+           for x in (780, 790, 800, 810, 820)) < 2:
+        return False
     skill_bar = sum(blue(x, 770) for x in (315, 573, 831, 1089)) >= 3
     if panel == 'skills':
         return skill_bar
@@ -111,9 +119,14 @@ class Desktop:
         if 'panel' in step:
             def rgb(x, y):
                 return self.color(self.point(hwnd, size, [x, y])[1])
-            while not panel_matches(step['panel'], rgb):
+            print('等待面板', step['panel'])
+            while True:
                 if not valid():
-                    raise RuntimeError('未识别到目标面板或建议已失效')
+                    raise RuntimeError('等待面板时停止或建议已失效')
+                if panel_matches(step['panel'], rgb):
+                    time.sleep(.08)
+                    if valid() and panel_matches(step['panel'], rgb):
+                        break
                 time.sleep(.06)
         _, p = self.point(hwnd, size, step['xy'])
         if step.get('guard'):
@@ -129,7 +142,11 @@ class Desktop:
                 or self.u.GetAncestor(self.u.WindowFromPoint(cursor), 2) != hwnd):
             raise RuntimeError('操作已取消')
         self.u.mouse_event(2, 0, 0, 0, 0)
-        self.u.mouse_event(4, 0, 0, 0, 0)
+        try:
+            time.sleep(.065)
+        finally:
+            self.u.mouse_event(4, 0, 0, 0, 0)
+        print('已点击', step['xy'])
 
 
 def record(desktop, profile, key):
@@ -202,9 +219,9 @@ def same_session(previous, current):
     return previous[0] == current[0] and previous[1] == 'draft' and current[1] == 'battle'
 
 
-def still_valid(desktop, target, event):
+def still_valid(desktop, target, event, timeout=MAX_AGE):
     return (not desktop.down(0x78) and desktop.window() == target
-            and 0 <= time.perf_counter() - event['at'] <= MAX_AGE and latest() == event)
+            and 0 <= time.perf_counter() - event['at'] <= timeout and latest() == event)
 
 
 def run(desktop, profile, live):
@@ -257,7 +274,8 @@ def run(desktop, profile, live):
         session = current
 
         def valid():
-            return still_valid(desktop, (hwnd, profile['window']), event)
+            timeout = PANEL_TIMEOUT if profile.get('preset') and current[1] == 'battle' else MAX_AGE
+            return still_valid(desktop, (hwnd, profile['window']), event, timeout)
         try:
             if execute(event, profile, desktop, hwnd, seen, valid):
                 print('已发送点击，等待游戏结算')

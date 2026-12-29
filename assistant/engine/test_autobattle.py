@@ -122,7 +122,10 @@ class ClickTests(unittest.TestCase):
                 self.assertTrue(0 < x < 1600 and 0 < y < 900)
                 self.assertFalse(controller.panel_matches(step['panel'], lambda x,y: (0, 0, 0)))
         def rgb(x, y):
+            if x == 800 and y < 330:
+                return (255, 255, 255)
             return (60, 140, 214) if y == 770 else (20, 30, 50)
+        self.assertFalse(controller.panel_matches('skills', lambda x,y: (60, 140, 214) if y == 770 else (20, 30, 50)))
         self.assertTrue(controller.panel_matches('skills', rgb))
         self.assertFalse(controller.panel_matches('bench', rgb))
 

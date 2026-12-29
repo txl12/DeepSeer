@@ -2,9 +2,9 @@
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
-from vision import SIZE, View, result_return, unsafe_result
+from vision import SIZE, View, result_panel, result_return, unsafe_result
 
 
 class ResultVision(unittest.TestCase):
@@ -68,6 +68,89 @@ class ResultVision(unittest.TestCase):
             raw = view.read(image, (0, 0, *SIZE), 1, preserve_text=True)
             self.assertTrue(unsafe_result(raw))
             self.assertIsNone(result_return([self.result, self.button, *raw]))
+
+
+class ResultPanel(unittest.TestCase):
+    def setUp(self):
+        self.image = object()
+        self.full = (0, 0, *SIZE)
+        self.header = (1080, 55, 1460, 330)
+        self.footer = (1115, 790, 1460, 880)
+        self.lines = {
+            self.full: [('统计', (480, 105))],
+            self.header: [('胜 利', (1260, 142))],
+            self.footer: [('点 击 任 意 位 置 继 续', (1267, 833))],
+        }
+        self.pixels = {(x, y): (2, 2, 2) if y == 750 else (253, 198, 43)
+                       for x in (50, 230, 371, 515, 687, 908) for y in (750, 752, 753, 754)}
+        self.view = Mock()
+        self.view.read.side_effect = lambda image, box, *args, **kw: self.lines[box]
+
+    def locate(self):
+        return result_panel(self.view, self.image, lambda x, y: self.pixels[x, y])
+
+    def test_full_frame_risk_scan_then_separate_title_and_footer(self):
+        self.assertEqual(self.locate(), (1267, 833))
+        self.assertEqual(self.view.read.call_args_list, [
+            call(self.image, self.full, 1, preserve_text=True),
+            call(self.image, self.header, .35, 225, preserve_text=True),
+            call(self.image, self.footer, 1, preserve_text=True),
+        ])
+
+    def test_defeat_and_draw_use_detected_prompt_center(self):
+        self.lines[self.footer] = [('点击任意位置继续', (1280, 821))]
+        for text in ('失 败', '落败', '败 北', '战败', '平 局'):
+            self.lines[self.header] = [(text, (1254, 141))]
+            self.assertEqual(self.locate(), (1280, 821))
+
+    def test_all_six_rails_and_dark_borders_required(self):
+        self.pixels[515, 750] = (223, 181, 41)
+        self.assertIsNone(self.locate())
+        self.pixels[515, 750] = (2, 2, 2)
+        for y in (752, 753, 754):
+            self.pixels[687, y] = (2, 2, 2)
+        self.assertIsNone(self.locate())
+        self.view.read.assert_not_called()
+
+    def test_global_veto_prevents_local_ocr(self):
+        for warning in ('确认', '再来一局', '购 买', '排位赛', '取消', '？', '返回', '点击继续'):
+            self.lines[self.full] = [(warning, (789, 488))]
+            self.view.read.reset_mock()
+            self.assertIsNone(self.locate())
+            self.assertEqual(self.view.read.call_count, 1)
+
+    def test_local_labels_must_be_unambiguous_and_inside_their_crops(self):
+        for box, rows in [
+            (self.header, []), (self.footer, []),
+            (self.header, [('胜利', (50, 55))]),
+            (self.header, [('战斗结果', (1200, 121))]),
+            (self.header, [('胜利', (1200, 121)), ('失败', (1355, 121))]),
+            (self.footer, [('点击任意位置继续', (1267, 500))]),
+            (self.footer, [('点击任意位置继续？', (1267, 833))]),
+            (self.footer, [('返回', (1267, 833))]),
+            (self.footer, [('继续', (1267, 833))]),
+            (self.footer, self.lines[self.footer] * 2),
+        ]:
+            with self.subTest(rows=rows), patch.dict(self.lines, {box: rows}):
+                self.assertIsNone(self.locate())
+
+    def test_grayscale_threshold_precedes_fractional_resize(self):
+        operations = []
+        image, region = Mock(), Mock(width=380, height=275)
+        image.crop.return_value = region
+        def threshold(convert):
+            operations.append((convert(224), convert(225)))
+            return region
+        region.point.side_effect = threshold
+        region.resize.side_effect = lambda size: operations.append(size)
+        view = object.__new__(View)
+        view.loop = SimpleNamespace(run_until_complete=lambda _: SimpleNamespace(lines=[]))
+        view.recognize = lambda _: None
+        ops = SimpleNamespace(grayscale=lambda im: im)
+        with patch.dict(sys.modules, {'PIL': SimpleNamespace(ImageOps=ops)}):
+            view.read(image, self.header, .35, 225)
+        self.assertEqual(operations, [(255, 0), (133, 96)])
+        self.assertTrue(all(type(n) is int for n in operations[-1]))
 
 
 if __name__ == '__main__':

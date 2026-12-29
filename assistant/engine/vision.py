@@ -148,7 +148,7 @@ def visible_round(lines):
 
 # Only whole OCR lines can identify a result or an action. In particular,
 # "继续战斗" and "再来一局" must never be treated as dismissal buttons.
-RESULT_TITLE = re.compile(r'(?:战斗|对战|对局|比赛)?(?:胜利|失败|落败|平局)|(?:战斗|对战|对局|比赛)(?:结果|结算)')
+RESULT_TITLE = re.compile(r'(?:战斗|对战|对局|比赛)?(?:胜利|失败|落败|战败|败北|平局)|(?:战斗|对战|对局|比赛)(?:结果|结算)')
 RESULT_ACTION = re.compile(r'返回(?:竞技)?大厅|(?:点击(?:屏幕|空白处|任意位置|任意处|任意区域|此处)?)?(?:返回|继续)')
 RESULT_RISKS = (
     '购买', '支付', '付款', '充值', '付费', '消费', '消耗', '花费', '扣除', '钻石', '米币',
@@ -197,6 +197,45 @@ def result_return(lines):
     return buttons[0]
 
 
+def result_panel(view, image, rgb):
+    """Locate the verified 6-card result screen's own continue prompt."""
+    def gold(x, y):
+        r, g, b = rgb(x, y)
+        return abs(r - 253) <= 20 and abs(g - 198) <= 20 and abs(b - 43) <= 20
+
+    for x in (50, 230, 371, 515, 687, 908):
+        if max(rgb(x, 750)) > 18 or not any(gold(x, y) for y in (752, 753, 754)):
+            return None
+
+    # The full frame can miss both decorative labels. It can still veto a
+    # modal, purchase or rematch even if the two local crops look correct.
+    full = view.read(image, (0, 0, *SIZE), 1, preserve_text=True)
+    if unsafe_result(full):
+        return None
+    header = (1080, 55, 1460, 330)
+    footer = (1115, 790, 1460, 880)
+
+    def inside(xy, box):
+        return (isinstance(xy, tuple) and len(xy) == 2 and all(type(n) is int for n in xy)
+                and box[0] <= xy[0] < box[2] and box[1] <= xy[1] < box[3])
+
+    for text, xy in full:
+        label = clean(text)
+        if '返回' in label or ('继续' in label and not inside(xy, footer)):
+            return None
+    title = view.read(image, header, .35, 225, preserve_text=True)
+    if len(title) != 1 or not inside(title[0][1], header):
+        return None
+    verdict = clean(title[0][0])
+    if not RESULT_TITLE.fullmatch(verdict) or verdict.endswith(('结果', '结算')):
+        return None
+    prompt = view.read(image, footer, 1, preserve_text=True)
+    if (len(prompt) != 1 or clean(prompt[0][0]) != '点击任意位置继续'
+            or not inside(prompt[0][1], footer)):
+        return None
+    return result_return([*title, *prompt])
+
+
 def medicine(lines, item_id):
     name = ITEM_NAMES.get(item_id)
     if not name or any(k in text for text, _ in lines for k in ('购买', '支付', '充值', '钻石')):
@@ -238,7 +277,7 @@ class View:
         if threshold:
             region = ImageOps.grayscale(region).point(lambda p: 0 if p >= threshold else 255)
         if scale != 1:
-            region = region.resize((region.width*scale, region.height*scale))
+            region = region.resize((max(1, int(region.width*scale)), max(1, int(region.height*scale))))
         result = self.loop.run_until_complete(self.recognize(region))
         lines = []
         for line in result.lines:

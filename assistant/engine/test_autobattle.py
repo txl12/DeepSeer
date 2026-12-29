@@ -253,8 +253,20 @@ class Layout(unittest.TestCase):
         for pair in (draft(), fight(), fight('switch', to_pet_id=4)):
             desk.play(plan_for(*pair), lambda: True, lambda: True, lambda x: None)
         self.assertEqual(desk.taps, [(1432, 690), (1273, 690), (1114, 690),
-                                     (937, 609), (132, 794), (1380, 818), (787, 788)])
-        self.assertEqual(desk.swipes, [(787, 788)])
+                                     (937, 609), (132, 794), (1380, 818), (732, 773), (732, 773)])
+        self.assertEqual(desk.swipes, [])
+
+        with patch.object(desk, 'wait_panel', return_value=(None, 'bench')):
+            desk.play(plan_for(*fight('switch', 'replace', to_pet_id=6)),
+                      lambda: True, lambda: True, lambda x: None)
+        self.assertEqual(desk.taps[-2:], [(1170, 773), (1170, 773)])
+        self.assertEqual(desk.taps.count((1380, 818)), 1)
+
+        with patch('controller.countdown', return_value=True), patch.object(
+                desk, 'read', return_value=[('高级活力药剂', (362, 805))]):
+            desk.play(plan_for(*fight('item', item_id=300018)),
+                      lambda: True, lambda: True, lambda x: None)
+        self.assertEqual(desk.swipes, [(362, 805)])
 
 
 if __name__ == '__main__':

@@ -440,11 +440,14 @@ class Desktop:
                     self.tap((1380, 818), guard)
                     note('已点击精灵，等待换宠面板')
                     self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
-            xy = (130 + 219 * (plan.slots[0]-1), 788)
-            # A tap opens the skill preview. "拖动出战" requires dragging
-            # the selected card up into the battlefield before releasing.
-            self.tap(xy, guard, claim, swipe=True)
-            note(f'已上滑 {plan.label} 第 {plan.slots[0]} 格，等待回执')
+            # Both the resting and the raised card contain this portrait point.
+            # Claim only once, but recheck cancellation before the second press.
+            xy = (75 + 219 * (plan.slots[0]-1), 773)
+            self.tap(xy, guard, claim)
+            time.sleep(.045)
+            guard()
+            self.tap(xy, guard)
+            note(f'已双击 {plan.label} 第 {plan.slots[0]} 格头像，等待回执')
             return
         elif plan.kind == 'skill' and panel == 'skills':
             xy = (SKILLS[plan.slots[0]-1], 794)
@@ -460,7 +463,7 @@ class Desktop:
                 lines = self.view.read(image, (20, 480, 1330, 875), 2, 188 if i % 2 else None)
                 xy = medicine(lines, plan.ids[0])
                 if xy:
-                    if not countdown(self.frame(guard).load()):
+                    if not countdown(pixels(self.frame(guard))):
                         raise Halt()
                     self.tap(xy, guard, claim, swipe=True)
                     note(f'已上滑 {plan.label}，等待回执')

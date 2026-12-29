@@ -373,17 +373,22 @@ def receipt(plan, msg):
     return '结算动作不同' if executed else None
 
 
+QUEUE_MODES = {'sports': False, 'sports-match': 'sports-match',
+               'practice-match': 'practice-match', 'practice-loop': 'practice-loop'}
+
+
 def take_request(path):
     """Consume a single, short-lived launcher request across UAC / worker restarts."""
     import time
     try:
         with path.open(encoding='ascii') as f:
             updated = path.stat().st_mtime
-            mode = f.read(32).strip()
+            request = f.read(33)
         path.unlink()
     except (OSError, UnicodeError):
         return None
-    if 0 <= time.time() - updated < 120 and mode in ('sports', 'sports-match', 'practice-match'):
+    mode = request.strip()
+    if len(request) <= 32 and 0 <= time.time() - updated < 120 and mode in QUEUE_MODES:
         return mode
     return None
 
@@ -398,4 +403,4 @@ def start_auto(args, *, pp_caps=None):
     if not mode:
         return None
     from controller import Pilot
-    return Pilot(root, queue_match=False if mode == 'sports' else mode, pp_caps=pp_caps)
+    return Pilot(root, queue_match=QUEUE_MODES[mode], pp_caps=pp_caps)

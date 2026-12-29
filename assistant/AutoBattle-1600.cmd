@@ -1,5 +1,13 @@
 @echo off
-setlocal DisableDelayedExpansion
+setlocal EnableExtensions DisableDelayedExpansion
+if not [%2]==[] goto usage
+set "DEEPSEER_AUTOPLAY="
+if [%1]==[] set "DEEPSEER_AUTOPLAY=practice-match"
+if /I "%~1"=="practice" set "DEEPSEER_AUTOPLAY=practice-match"
+if /I "%~1"=="loop" set "DEEPSEER_AUTOPLAY=practice-loop"
+if /I "%~1"=="ranked" set "DEEPSEER_AUTOPLAY=sports-match"
+if /I "%~1"=="watch" set "DEEPSEER_AUTOPLAY=sports"
+if not defined DEEPSEER_AUTOPLAY goto usage
 cd /d "%~dp0" || exit /b 1
 title DeepSeer - AutoBattle 1600x900
 set "PATH=%SystemRoot%\System32;%SystemRoot%"
@@ -13,10 +21,11 @@ if not errorlevel 1 (
     pause
     exit /b 1
 )
-set "DEEPSEER_AUTOPLAY=practice-match"
-if /I "%~1"=="ranked" set "DEEPSEER_AUTOPLAY=sports-match"
-if /I "%~1"=="watch" set "DEEPSEER_AUTOPLAY=sports"
-echo %DEEPSEER_AUTOPLAY%, one game only. F9 pauses. F8 resumes on new advice.
+if "%DEEPSEER_AUTOPLAY%"=="practice-loop" (
+    echo Practice matches only. F9 stops the loop.
+) else (
+    echo %DEEPSEER_AUTOPLAY%, one game only. F9 pauses. F8 resumes on new advice.
+)
 echo See .autobattle\sports.log for receipts.
 if not exist ".autobattle" mkdir ".autobattle"
 > ".autobattle\run-once" echo %DEEPSEER_AUTOPLAY%
@@ -24,6 +33,9 @@ if errorlevel 1 exit /b 1
 start "" /wait "%~dp0app\SeerAssistant.exe"
 if exist ".autobattle\run-once" del ".autobattle\run-once"
 exit /b
+:usage
+echo Usage: AutoBattle-1600.cmd [practice ^| loop ^| watch ^| ranked]
+exit /b 2
 :missing
 echo Place this launcher in the patched DeepSeer release folder.
 pause

@@ -10,7 +10,8 @@ from unittest.mock import patch
 from autobattle import plan_for, receipt, start_auto
 from controller import Desktop, Pilot, F9
 from vision import competitive, medicine
-from autobattle import take_request
+from autobattle import take_request, display_round
+from vision import practice_banner, ranked_button, visible_round, draft_question
 
 
 def fight(kind='skill', phase='fight', **fields):
@@ -61,6 +62,22 @@ class Plans(unittest.TestCase):
         m, r = fight()
         m['battle']['_live']['current']['player']['skills'][-1]['pp'] = 0
         self.assertIsNone(plan_for(m, r))
+
+    def test_server_gap_keeps_dense_model_history(self):
+        m, r = fight()
+        b = m['battle']
+        b['turns'] = [dict(turn=1, server_round=1), dict(turn=2, server_round=2)]
+        r['turn'] = b['_live']['round'] = 3
+        p = plan_for(m, r)
+        b['turns'].append(dict(turn=3, server_round=5, clicked=r['top'][0]))
+        self.assertIn('回执缺失', receipt(p, m))
+        r['turn'] = b['_live']['round'] = 4
+        r['curve'] = [dict(turn=i) for i in range(1, 5)]
+        shown = display_round(m, r)
+        self.assertEqual([a['turn'] for a in shown['curve']], [1, 2, 3, 6])
+        self.assertEqual((shown['turn'], shown['record_turn'], r['turn']), (6, 4, 4))
+        self.assertEqual(plan_for(m, shown), plan_for(m, r))
+        self.assertEqual(plan_for(m, r).server_round, 6)
 
     def test_group_and_echo(self):
         for phase, slots in [('ban', (12, 11, 10)), ('starter', (12,)),
@@ -182,6 +199,18 @@ class Layout(unittest.TestCase):
         self.assertTrue(competitive(rgb))
         self.assertFalse(competitive(lambda x, y: rgb(x, y) if x > 1100 else (0, 0, 0)))
 
+    def test_practice_is_distinct_from_ranked(self):
+        ribbon = lambda x, y: (125, 76, 32)
+        yellow = lambda x, y: (255, 205, 39)
+        self.assertTrue(practice_banner(ribbon))
+        self.assertFalse(ranked_button(ribbon))
+        self.assertFalse(practice_banner(yellow))
+        self.assertTrue(ranked_button(yellow))
+        self.assertEqual(visible_round([('第21回合', (800, 92))]), 21)
+        self.assertIsNone(visible_round([('未识别', (800, 92))]))
+        self.assertTrue(draft_question('lineup', '你已经选择5个出战精灵了确定出战吗'))
+        self.assertFalse(draft_question('lineup', '是否购买出战药剂'))
+
     def test_medicine_needs_unique_target(self):
         line = ('高级活力药剂', (401, 786))
         self.assertEqual(medicine([line], 300018), line[1])
@@ -195,26 +224,37 @@ class Layout(unittest.TestCase):
             def __init__(self):
                 self.taps = []
                 self.view = self
+                self.swipes = []
 
             def wait_panel(self, *args):
                 return None, 'skills'
 
             def frame(self, guard):
-                return None
+                return self
+
+            def load(self):
+                if (937, 609) in self.taps:
+                    return {(15, 447): (0, 0, 0)}
+                return {**{(x, 447): (236, 242, 250) for x in (15, 115, 1440, 1570)},
+                        **{(x, 608): (57, 85, 151) for x in (640, 741)},
+                        **{(x, 608): (66, 158, 247) for x in (841, 963)}, (800, 608): (21, 24, 54)}
 
             def read(self, *args):
-                return [('取消', (695, 616)), ('确认', (907, 611))]
+                return [('确定禁用吗', (795, 431))]
 
             def tap(self, xy, guard, claim=None, swipe=False):
                 if claim:
                     claim()
                 self.taps.append(xy)
+                if swipe:
+                    self.swipes.append(xy)
 
         desk = Virtual()
         for pair in (draft(), fight(), fight('switch', to_pet_id=4)):
             desk.play(plan_for(*pair), lambda: True, lambda: True, lambda x: None)
         self.assertEqual(desk.taps, [(1432, 690), (1273, 690), (1114, 690),
-                                     (904, 609), (132, 794), (1380, 818), (787, 788)])
+                                     (937, 609), (132, 794), (1380, 818), (787, 788)])
+        self.assertEqual(desk.swipes, [(787, 788)])
 
 
 if __name__ == '__main__':

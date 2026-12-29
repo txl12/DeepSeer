@@ -1,5 +1,6 @@
 """UI readiness and button positions. The inference worker owns battle state."""
 from pathlib import Path
+import re
 import sys
 import unicodedata
 
@@ -25,6 +26,47 @@ def competitive(rgb):
                                    (1398, 715), (1327, 648), (1447, 656), (1415, 712))) >= 6
             and sum(gold(*p) for p in ((500, 740), (500, 784), (464, 758), (500, 797))) >= 3
             and all(rgb(x, y)[2] - rgb(x, y)[0] > 54 for x, y in ((1395, 477), (1304, 455))))
+
+
+def practice_banner(rgb):
+    # Only practice has a brown ribbon behind the yellow countdown. Check
+    # both ends, clear of the digits and the animated gold diamond.
+    def ribbon(x, y):
+        r, g, b = rgb(x, y)
+        return 74 <= r <= 183 and 32 < g < 135 and 5 < b < 83 and r > g + 21 and g > b + 14
+    return all(sum(ribbon(x, y) for x in side for y in (690, 695, 700)) >= 6
+               for side in ((1319, 1325, 1333, 1340), (1456, 1468, 1478)))
+
+
+def ranked_button(rgb):
+    # Requiring gold where the practice countdown would cover the button
+    # prevents treating a transient failure to detect the ribbon as ranked.
+    return all(sum(rgb(x, y)[0] > 215 and rgb(x, y)[1] > 145 for x in row) >= 2
+               for row in ((1358, 1365, 1370), (1426, 1431, 1438)) for y in (691, 698))
+
+
+def draft_dialog(rgb):
+    # The left blue cancel button is darker than the right confirm button.
+    # The client draws its own cursor over button text, so read the question.
+    for x in (15, 115, 1440, 1570):
+        r, g, b = rgb(x, 447)
+        if min(r, g, b) < 200 or b < r:
+            return False
+    for x in (640, 741):
+        r, g, b = rgb(x, 608)
+        if not (r < 100 and g < 142 and b > 126 and b > r + 65):
+            return False
+    for x in (841, 963):
+        r, g, b = rgb(x, 608)
+        if not (r < 133 and g > 125 and b > 205 and b > g + 32):
+            return False
+    return max(rgb(800, 608)) < 170
+
+
+def draft_question(phase, text):
+    if any(k in text for k in ('恢复', '购买', '钻石', '支付', '消耗', '充值', '超时')):
+        return False
+    return {'ban': '禁用', 'starter': '首发', 'lineup': '出战'}[phase] in text
 
 
 def draft_board(rgb):
@@ -59,6 +101,12 @@ def bar(rgb):
 
 def clean(text):
     return ''.join(ch for ch in unicodedata.normalize('NFKC', text) if ch.isalnum())
+
+
+def visible_round(lines):
+    text = ''.join(t for t, _ in lines)
+    match = re.fullmatch(r'第([1-9][0-9]{0,2})回合', text)
+    return int(match[1]) if match else None
 
 
 def medicine(lines, item_id):

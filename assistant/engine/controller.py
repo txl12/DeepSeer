@@ -7,7 +7,9 @@ from pathlib import Path
 
 from autobattle import DRAFT, plan_for, receipt
 
-from vision import SIZE, SKILLS, View, bar, competitive, countdown, draft_board, draft_slot, medicine
+from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
+                    draft_slot, medicine, draft_dialog, draft_question, practice_banner,
+                    ranked_button)
 
 F8, F9 = 0x77, 0x78
 
@@ -21,6 +23,8 @@ class Pilot:
         self.root = Path(root) / '.autobattle'
         self.root.mkdir(exist_ok=True)
         self.logfile = self.root / 'sports.log'
+        if self.logfile.exists():
+            self.logfile.replace(self.root / 'previous.log')
         self.logfile.write_text('', encoding='utf-8')
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -35,7 +39,8 @@ class Pilot:
         self.session = None
         self.last_turn = 0
         self.desk = desktop if desktop is not None else Desktop()
-        self.note('助手已就绪，等待竞技匹配' if queue_match else '助手已就绪，等待竞技对局')
+        mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
+        self.note('助手已就绪，等待' + mode)
         self.thread = None
         if threaded:
             self.thread = threading.Thread(target=self.run, daemon=True, name='DeepSeer input')
@@ -110,7 +115,7 @@ class Pilot:
                 verdict = receipt(plan, msg)
                 if verdict:
                     self.confirmed.add(key)
-                    self.note(f'{plan.phase} {plan.turn} {plan.label} · {verdict}')
+                    self.note(f'{plan.phase} {plan.server_round or plan.turn} {plan.label} · {verdict}')
         kind = msg.get('type')
         if kind == 'source_lost' or result.get('type') == 'end' or msg.get('battle', {}).get('result'):
             self.note('本局结束或通信中断，托管停止')
@@ -197,7 +202,7 @@ class Pilot:
                 self.bound = None
             return
         if self.queue_match and not self.started:
-            if self.desk.queue_once(self.guard, self.note):
+            if self.desk.queue_once(self.guard, self.note, self.queue_match):
                 self.queue_match = False
             return
         job = self.pending
@@ -208,7 +213,7 @@ class Pilot:
             self.guard(job)
             if plan.key in self.sent:
                 return
-            self.note(f'{plan.phase} {plan.turn} · {plan.label} · 等待面板')
+            self.note(f'{plan.phase} {plan.server_round or plan.turn} · {plan.label} · 等待面板')
             self.desk.play(plan, lambda: self.guard(job), lambda: self.claim(job), self.note)
         except Halt:
             if job is self.pending and not self.paused:
@@ -314,7 +319,7 @@ class Desktop:
         try:
             time.sleep(.075)
             if swipe:
-                for i in range(1, 17):
+                for i in range(1, 21):
                     guard()
                     _, p = self.point(*bound, (xy[0], xy[1]-10*i))
                     if not u.SetCursorPos(p.x, p.y):
@@ -330,19 +335,22 @@ class Desktop:
             raise Halt()
         self.press(bound, xy, guard, claim, swipe)
 
-    def queue_once(self, guard, note):
-        frame = self.frame(guard)
-        if not competitive(pixels(frame)):
-            note('等待竞技池和开始匹配按钮')
-            time.sleep(.28)
-            return False
-        note('已识别竞技，准备单次匹配')
-        time.sleep(.85)
-        frame = self.frame(guard)
-        if not competitive(pixels(frame)):
-            return False
+    def queue_once(self, guard, note, mode):
+        practice = mode == 'practice-match'
+        name = '练习赛' if practice else '排位'
+        detect = practice_banner if practice else ranked_button
+        for _ in range(2):
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if not (competitive(rgb) and detect(rgb)):
+                note(f'等待{name}匹配按钮，其他模式不点击')
+                time.sleep(.28)
+                return False
+            if _ == 0:
+                note(f'已识别{name}，准备单次匹配')
+                time.sleep(.85)
         self.tap((1398, 645), guard)
-        note('已点击开始匹配，本次不再排队')
+        note(f'已点击{name}匹配，本次不再排队')
         return True
 
     def wait_panel(self, guard, detect, timeout=18):
@@ -373,20 +381,33 @@ class Desktop:
             xy = draft_slot(plan.phase, slot)
             self.tap(xy, guard, claim if i == 0 else None)
             note(f'{plan.phase} 已点击第 {slot} 格')
-            time.sleep(.14)
-        # Only the two-button draft dialog immediately following our picks.
-        for _ in range(12):
+            time.sleep(.105)
+        # Do not click during the opening animation. A click can reach Unity
+        # before the button is enabled even if the text is already visible.
+        time.sleep(.21)
+        clicks = 0
+        for i in range(16):
             image = self.frame(guard)
-            buttons = self.view.read(image, (576, 563, 1025, 660), 3, 205 if _ % 2 else None)
-            left = '取消' in ''.join(t for t, (x, _) in buttons if x < 781)
-            right = any(word in ''.join(t for t, (x, _) in buttons if x > 829)
-                        for word in ('确定', '确认', '同意'))
-            if left and right:
-                self.tap((904, 609), guard)
-                note(f'{plan.phase} 已点击确认，等待回执')
+            if not draft_dialog(pixels(image)):
+                if clicks:
+                    note(f'{plan.phase} 确认框已关闭，等待回执')
+                    return
+                time.sleep(.11)
+                continue
+            lines = self.view.read(image, (467, 397, 1133, 508), 2 if i % 2 == 0 else 1)
+            question = ''.join(t for t, _ in lines)
+            if not draft_question(plan.phase, question):
+                time.sleep(.1)
+                continue
+            if not draft_dialog(pixels(self.frame(guard))):
                 return
-            time.sleep(.11)
-        note(f'{plan.phase} 未识别到双按钮确认框，等待回执')
+            if clicks >= 2:
+                break
+            self.tap((937, 609), guard)
+            clicks += 1
+            note(f'{plan.phase} 已点击确认，等待回执')
+            time.sleep(.39)
+        note(f'{plan.phase} 确认框未通过检查，等待回执')
 
     def play(self, plan, guard, claim, note):
         if plan.phase in DRAFT:
@@ -405,6 +426,12 @@ class Desktop:
             return None
 
         image, panel = self.wait_panel(guard, menu)
+        if plan.phase == 'fight' and plan.server_round:
+            from vision import visible_round
+            shown = visible_round(self.view.read(image, (737, 74, 860, 112), 4))
+            if shown and shown != plan.server_round:
+                note(f'画面第 {shown} 回合，建议第 {plan.server_round} 回合，已丢弃过期建议')
+                return
         if plan.kind == 'switch':
             if panel != 'bench':
                 if plan.phase == 'replace':
@@ -414,7 +441,11 @@ class Desktop:
                     note('已点击精灵，等待换宠面板')
                     self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
             xy = (130 + 219 * (plan.slots[0]-1), 788)
-            self.tap(xy, guard, claim)
+            # A tap opens the skill preview. "拖动出战" requires dragging
+            # the selected card up into the battlefield before releasing.
+            self.tap(xy, guard, claim, swipe=True)
+            note(f'已上滑 {plan.label} 第 {plan.slots[0]} 格，等待回执')
+            return
         elif plan.kind == 'skill' and panel == 'skills':
             xy = (SKILLS[plan.slots[0]-1], 794)
             self.tap(xy, guard, claim)

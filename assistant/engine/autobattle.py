@@ -20,6 +20,7 @@ class Plan:
     slots: tuple
     label: str
     actor: int = 0
+    server_round: int = 0
 
     @property
     def key(self):
@@ -121,9 +122,45 @@ def current_valid(live):
     return True
 
 
+def decision_round(history, turn):
+    """History is indexed by receipt order. Network gaps skip server rounds."""
+    if turn == 1:
+        return 1
+    if positive(turn) and turn - 2 < len(history):
+        previous = history[turn - 2].get('server_round')
+        if positive(previous):
+            return previous + 1
+    return turn
+
+
+def display_round(msg, result):
+    """Only translate presentation fields. The model still indexes dense history."""
+    if msg.get('type') != 'battle_snapshot' or result.get('type') not in ('advice', 'end'):
+        return result
+    history = msg['battle'].get('turns', [])
+    idx = result.get('turn')
+    if not positive(idx) or not isinstance(history, list) or not all(isinstance(r, dict) for r in history):
+        return result
+    if result['type'] == 'end':
+        turn = history[-1].get('server_round') if history else idx
+    else:
+        turn = decision_round(history, idx)
+    if not positive(turn) or turn == idx:
+        return result
+    shown = dict(result, record_turn=idx, turn=turn)
+    if 'curve' in shown:
+        shown['curve'] = [dict(p, turn=decision_round(history, p['turn'])) for p in shown['curve']]
+    return shown
+
+
 def battle_plan(battle, result):
     live = battle['_live']
-    turn, phase = result['turn'], result['phase']
+    turn, phase = result.get('record_turn', result['turn']), result['phase']
+    if not positive(turn):
+        return None
+    server = decision_round(battle['turns'], turn)
+    if 'record_turn' in result and result['turn'] != server:
+        return None
     if (battle['battle_id'] != result['battle_id'] or battle.get('partial')
             or battle.get('result') or live['round'] != turn
             or len(battle['turns']) + 1 != turn
@@ -164,7 +201,7 @@ def battle_plan(battle, result):
         # button must be resolved by ID from the UI layout, never by list index.
         slot = target
     return Plan(battle['battle_id'], phase, turn, kind, (target,), (slot,),
-                best.get('label', kind), player['pet_id'])
+                best.get('label', kind), player['pet_id'], server)
 
 
 def plan_for(msg, result):
@@ -217,6 +254,9 @@ def receipt(plan, msg):
     record = history[plan.turn-1]
     if record.get('turn') != plan.turn:
         return None
+    actual_round = record.get('server_round')
+    if positive(actual_round) and plan.server_round and plan.server_round != actual_round:
+        return f'第 {plan.server_round} 回合回执缺失，收到第 {actual_round} 回合，未核实'
     if plan.phase == 'replace':
         rows = [r for r in record.get('replacements', []) if r.get('side') == 'player']
         if not rows:
@@ -248,7 +288,7 @@ def take_request(path):
         path.unlink()
     except (OSError, UnicodeError):
         return None
-    if 0 <= time.time() - updated < 120 and mode in ('sports', 'sports-match'):
+    if 0 <= time.time() - updated < 120 and mode in ('sports', 'sports-match', 'practice-match'):
         return mode
     return None
 
@@ -263,4 +303,4 @@ def start_auto(args):
     if not mode:
         return None
     from controller import Pilot
-    return Pilot(root, queue_match=mode == 'sports-match')
+    return Pilot(root, queue_match=False if mode == 'sports' else mode)

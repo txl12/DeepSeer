@@ -13,9 +13,10 @@ if not errorlevel 1 (
     pause
     exit /b 1
 )
-set "DEEPSEER_AUTOPLAY=sports-match"
+set "DEEPSEER_AUTOPLAY=practice-match"
+if /I "%~1"=="ranked" set "DEEPSEER_AUTOPLAY=sports-match"
 if /I "%~1"=="watch" set "DEEPSEER_AUTOPLAY=sports"
-echo Competitive mode, one game only. F9 pauses. F8 resumes on new advice.
+echo %DEEPSEER_AUTOPLAY%, one game only. F9 pauses. F8 resumes on new advice.
 echo See .autobattle\sports.log for receipts.
 if not exist ".autobattle" mkdir ".autobattle"
 > ".autobattle\run-once" echo %DEEPSEER_AUTOPLAY%

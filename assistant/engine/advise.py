@@ -1082,7 +1082,7 @@ if __name__ == '__main__':
     own_resistance = Own(args.logs, session.rt.pool.cfg)
     pilot = None
     try:
-        from autobattle import start_auto
+        from autobattle import display_round, start_auto
         pilot = start_auto(args)
         if pilot:
             atexit.register(pilot.close)
@@ -1115,6 +1115,8 @@ if __name__ == '__main__':
         original = response
         if pilot:
             pilot.observe(obj, original, received)
+        if pilot:
+            response = display_round(obj, original)
         if response.get('phase') == 'replace':
             response = {**response, 'phase': 'fight'}
         try:
@@ -1122,6 +1124,6 @@ if __name__ == '__main__':
         finally:
             session.flush()
         if look:
-            look.follow(line, original)
+            look.follow(line, display_round(obj, original) if pilot else original)
     if pilot:
         pilot.close()

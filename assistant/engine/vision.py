@@ -202,7 +202,7 @@ def _inside(xy, box):
             and box[0] <= xy[0] < box[2] and box[1] <= xy[1] < box[3])
 
 
-def result_panel(view, image, rgb):
+def result_panel(view, image, rgb, winner=None):
     """Locate the verified 6-card result screen's own continue prompt."""
     def gold(x, y):
         r, g, b = rgb(x, y)
@@ -224,12 +224,18 @@ def result_panel(view, image, rgb):
         label = clean(text)
         if '返回' in label or ('继续' in label and not _inside(xy, footer)):
             return None
-    title = view.read(image, header, .35, 225, preserve_text=True)
+    # The gray defeat title disappears at the white victory threshold.
+    scale, threshold = (.30, 185) if winner == 'enemy' else (.35, 225)
+    title = view.read(image, header, scale, threshold, preserve_text=True)
     if len(title) != 1 or not _inside(title[0][1], header):
         return None
     verdict = clean(title[0][0])
     if not RESULT_TITLE.fullmatch(verdict) or verdict.endswith(('结果', '结算')):
         return None
+    if winner is not None:
+        expected = {'player': ('胜利',), 'enemy': ('失败', '落败', '战败', '败北'), 'draw': ('平局',)}
+        if not verdict.endswith(expected.get(winner, ())):
+            return None
     prompt = view.read(image, footer, 1, preserve_text=True)
     if (len(prompt) != 1 or clean(prompt[0][0]) != '点击任意位置继续'
             or not _inside(prompt[0][1], footer)):
@@ -239,8 +245,9 @@ def result_panel(view, image, rgb):
 
 def result_dialog(view, image, rgb, winner):
     """Accept only a verified winner-specific notice with one central button."""
-    # Only this exact second-screen message has been verified in the client.
-    if winner != 'player':
+    # With the defeat notice, 1x OCR misreads the comma as a stroke.
+    prompts = {'player': (1, '恭喜你获得了胜利'), 'enemy': (2, '很遗憾，你战败了')}
+    if winner not in prompts:
         return None
 
     def near(x, y, color):
@@ -266,7 +273,8 @@ def result_dialog(view, image, rgb, winner):
             return None
         return xy
 
-    if not single_line((10, 355, 1590, 546), 1, '恭喜你获得了胜利', (799, 453)):
+    scale, message = prompts[winner]
+    if not single_line((10, 355, 1590, 546), scale, message, (799, 453)):
         return None
     return single_line((685, 575, 915, 648), 2, '确认', (799, 609))
 

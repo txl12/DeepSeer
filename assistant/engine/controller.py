@@ -743,7 +743,7 @@ class Desktop:
                     return True  # queue_once repeats the full menu checks.
             page, xy = '战斗结果', None
             if not sent:
-                xy = result_panel(self.view, image, rgb)
+                xy = result_panel(self.view, image, rgb, winner)
             if not xy and '结算提示' not in sent:
                 page = '结算提示'
                 xy = result_dialog(self.view, image, rgb, winner)

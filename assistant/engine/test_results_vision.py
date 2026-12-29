@@ -103,6 +103,15 @@ class ResultPanel(unittest.TestCase):
             self.lines[self.header] = [(text, (1254, 141))]
             self.assertEqual(self.locate(), (1280, 821))
 
+    def test_gray_defeat_needs_matching_receipt_and_lower_threshold(self):
+        self.lines[self.header] = [('失 败', (1276, 193))]
+        rgb = lambda x, y: self.pixels[x, y]
+        self.assertEqual(result_panel(self.view, self.image, rgb, 'enemy'), (1267, 833))
+        self.assertIn(call(self.image, self.header, .30, 185, preserve_text=True),
+                      self.view.read.call_args_list)
+        for other in ('player', 'draw', 'unknown'):
+            self.assertIsNone(result_panel(self.view, self.image, rgb, other))
+
     def test_all_six_rails_and_dark_borders_required(self):
         self.pixels[515, 750] = (223, 181, 41)
         self.assertIsNone(self.locate())
@@ -189,6 +198,15 @@ class ResultDialog(unittest.TestCase):
         for text in ('战斗失败', '本场比赛为平局', '恭喜你获得了胜利？', '恭喜你获得了胜利再来一局'):
             self.lines[self.message] = [(text, (799, 453))]
             self.assertIsNone(self.locate())
+
+    def test_single_defeat_confirmation_only_after_loss(self):
+        self.lines[self.message] = [('很 遗 憾 ， 你 战 败 了', (799, 453))]
+        self.assertEqual(self.locate('enemy'), (800, 609))
+        self.assertIn(call(self.image, self.message, 2, preserve_text=True), self.view.read.call_args_list)
+        self.assertIsNone(self.locate('player'))
+        for text in ('很遗憾，你战败了？', '很遗憾，你战败了再来一局', '很遗憾丿你战败了'):
+            self.lines[self.message] = [(text, (799, 453))]
+            self.assertIsNone(self.locate('enemy'))
 
     def test_extra_text_or_misplaced_labels_block_confirmation(self):
         for box, rows in [

@@ -32,7 +32,7 @@ def usable_gap(live, team, turn, kind):
     # A historical transport gap may remain flagged on later full decisions.
     # Never accept missing current fields, inferred moves, or incomplete rosters.
     if (live.get('missing') != ['网络数据缺了一段'] or not team
-            or kind not in ('skill', 'switch') or live.get('round') != turn
+            or kind not in ('skill', 'switch', 'item') or live.get('round') != turn
             or live.get('trigger') not in ('battle_begin', 'turn_end', 'decision', 'switch')):
         return False
     for side in ('player', 'enemy'):
@@ -125,19 +125,27 @@ def decision(msg, result):
                 if target not in team or not player['bench_hp'][team.index(target)]['hp']:
                     return None
                 keys.append(f'{phase}-bench:{team.index(target) + 1}')
+        elif kind == 'item':
+            if player.get('hp') == 0 or best.get('remaining') == 0:
+                return None
+            keys = [f'item:{target}']
         else:
-            keys = [f'item:{target}' if field else 'pass']
+            keys = ['pass']
     else:
         return None
     plan = dict(token=[bid, phase, turn], keys=keys, label=best.get('label', kind))
     if gap:
         plan['network_gap'] = True
+    if phase in ('fight', 'replace'):
+        plan['actor'] = player['pet_id']
     if batch:
         plan['batch'] = batch
     return plan
 
 
 def event_for(received, msg, result):
+    if result.get('type') == 'ready':
+        return dict(at=received, worker=os.getpid(), plan=None, ready=True)
     plan = decision(msg, result)
     data = dict(at=received, worker=os.getpid(), plan=plan, end=result.get('type') == 'end'
                 or msg.get('type') == 'source_lost')

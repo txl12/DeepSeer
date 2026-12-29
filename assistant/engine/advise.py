@@ -1085,6 +1085,7 @@ if __name__ == '__main__':
     publish = None
     if not args.replay and args.progress and args.logs.resolve() == Path(__file__).resolve().parents[1] / 'logs':
         from autobattle import publish
+        publish(perf_counter(), {}, {'type':'ready'})
     for line in source:
         received = perf_counter()
         obj = {}

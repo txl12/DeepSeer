@@ -9,7 +9,7 @@ from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
                     draft_slot, medicine, draft_dialog, draft_question, practice_banner,
-                    ranked_button, visible_round)
+                    practice_label, ranked_button, result_dialog, result_panel, visible_round)
 
 F8, F9 = 0x77, 0x78
 ROUND_POLL = .32
@@ -39,7 +39,13 @@ class Pilot:
         self.status = ''
         self.bound = None
         self.paused = False
-        self.queue_match = queue_match
+        self.loop = queue_match == 'practice-loop'
+        self.queue_match = 'practice-match' if self.loop else queue_match
+        self.finished = set()
+        self.queued_until = 0
+        self.settle_until = 0
+        self.winner = None
+        self.settled_pages = set()
         self.pp_caps = pp_caps
         self.started = False
         self.session = None
@@ -50,7 +56,8 @@ class Pilot:
         self.blocked = ''
         self.desk = desktop if desktop is not None else Desktop(mouse=True)
         self.desk.sample_round = self.sync.sample
-        mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
+        mode = ('连续练习赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
+                else '竞技匹配' if queue_match else '手动开局')
         self.note('助手已就绪，使用鼠标点击，等待' + mode)
         self.thread = None
         if threaded:
@@ -93,13 +100,30 @@ class Pilot:
         return (len(grid) == 12 and picked.isdisjoint(plan.ids)
                 and all(grid.get(s) == key for s, key in zip(plan.slots, plan.ids)))
 
+    def stale(self, msg):
+        if not self.finished:
+            return False
+        if msg.get('type') == 'bp_snapshot':
+            return msg['bp'].get('session_id') in self.finished
+        if msg.get('type') == 'battle_snapshot':
+            return msg['battle'].get('battle_id') in self.finished
+        return False
+
     def before(self, msg):
+        if self.stale(msg):
+            return
+        # Revoke menu input before inference, including in-flight OCR.
+        if msg.get('type') in ('bp_snapshot', 'battle_snapshot', 'source_lost'):
+            self.queue_match = False
+            self.settle_until = 0
+            self.started = True
         if not self.duplicate_group(msg):
             self.cancel()
 
     def pause(self, reason):
         self.paused = True
-        self.queue_match = False
+        if not self.loop:
+            self.queue_match = False
         self.cancel()
         self.note('暂停 · ' + reason)
 
@@ -112,12 +136,12 @@ class Pilot:
     def observe(self, msg, result, received):
         # Synchronous, small and fail-closed. No Windows calls on the model thread.
         try:
-            if self.duplicate_group(msg):
+            if self.stale(msg) or self.duplicate_group(msg):
                 return
             self.cancel()
             self._observe(msg, result, received)
         except Exception as error:
-            self.note('自动操作已跳过 · ' + type(error).__name__)
+            self.pause('自动操作异常 · ' + type(error).__name__)
 
     def present(self, msg, result):
         shown = display_round(msg, result)
@@ -130,12 +154,41 @@ class Pilot:
         return shown
 
     def forecast_current(self, reply):
+        if self.loop and (self.stop.is_set() or self.session != (False, reply.get('battle_id'))):
+            return False
         # Look receives the displayed server turn. Never compare its dense
         # record_turn to OCR or carry this single match's clock into later games.
         if self.session != (False, reply.get('battle_id')):
             return True
         return (not self.stop.is_set()
                 and reply.get('turn', 0) >= max(self.sync.data, self.sync.screen))
+
+    def finish_match(self, msg, result):
+        battle = msg.get('battle') or {}
+        bid = battle.get('battle_id')
+        outcome = battle.get('result')
+        if not (self.loop and msg.get('type') == 'battle_snapshot' and msg.get('source') != 'screen'
+                and battle.get('rule_mode') == 'sports' and self.session == (False, bid)
+                and isinstance(outcome, dict) and outcome.get('winner') in ('player', 'enemy', 'draw')
+                and result.get('type') == 'end' and result.get('battle_id') == bid):
+            self.note('本局结束或通信中断，托管停止')
+            self.stop.set()
+            return
+        self.finished.add(bid)
+        self.session = None
+        self.started = False
+        self.queue_match = False
+        self.queued_until = 0
+        self.sent = {}
+        self.confirmed.clear()
+        self.sync = RoundSync()
+        self.desk.sample_round = self.sync.sample
+        self.next_read = 0
+        self.winner = outcome['winner']
+        self.settled_pages.clear()
+        self.note(f'练习赛第 {len(self.finished)} 局已结算，' + ('保持暂停' if self.paused else '等待结果画面'))
+        # Publish the new input phase only after discarding all last-game state.
+        self.settle_until = time.perf_counter() + 45
 
     def _observe(self, msg, result, received):
         if self.stop.is_set():
@@ -148,9 +201,8 @@ class Pilot:
                     if verdict:
                         self.confirmed.add(key)
                         self.note(f'{plan.phase} {plan.server_round or plan.turn} {plan.label} · {verdict}')
-        if kind == 'source_lost' or result.get('type') == 'end' or msg.get('battle', {}).get('result'):
-            self.note('本局结束或通信中断，托管停止')
-            self.stop.set()
+        if kind == 'source_lost' or result.get('type') == 'end' or (msg.get('battle') or {}).get('result'):
+            self.finish_match(msg, result)
             return
         if kind not in ('bp_snapshot', 'battle_snapshot'):
             return
@@ -160,11 +212,25 @@ class Pilot:
         draft = kind == 'bp_snapshot'
         data = msg['bp' if draft else 'battle']
         if data.get('rule_mode') != 'sports' or msg.get('source') == 'screen':
-            self.note('模式未确认为竞技，跳过')
+            if self.loop:
+                self.stop.set()
+                self.note('模式或来源不明确，连续练习已停止')
+            else:
+                self.note('模式未确认为竞技，跳过')
             return
         bid = data.get('session_id' if draft else 'battle_id')
         if not bid:
+            if self.loop:
+                self.stop.set()
+                self.note('缺少局号，连续练习已停止')
             return
+        if self.loop and self.session is None:
+            if not self.queued_until or received > self.queued_until:
+                self.stop.set()
+                self.note('未核实本次练习赛匹配，连续练习已停止')
+                return
+            self.queued_until = 0
+            self.note(f'已收到练习赛第 {len(self.finished) + 1} 局数据')
         if self.session is not None:
             was_draft, old_id = self.session
             if bid != old_id or (draft and not was_draft):
@@ -208,7 +274,7 @@ class Pilot:
     def guard(self, job=None):
         self.check_window()
         if job is None:
-            if self.started:
+            if self.started or not self.queue_match:
                 raise Halt()
         elif job is not self.pending or self.sync.gap or time.perf_counter()-job[1] > 20:
             raise Halt()
@@ -224,9 +290,11 @@ class Pilot:
             return
         self.next_read = now + ROUND_POLL
 
+        clock = self.sync
+
         def idle():
             self.check_window()
-            if self.pending:
+            if self.pending or self.sync is not clock:
                 raise Halt()
 
         self.desk.read_turn(self.desk.frame(idle), idle)
@@ -256,6 +324,32 @@ class Pilot:
             raise Halt()
         self.sent[plan.key] = plan
 
+    def claim_queue(self):
+        self.guard()
+        self.queued_until = time.perf_counter() + 150
+        self.queue_match = False
+
+    def settle(self):
+        deadline = self.settle_until
+
+        def verify():
+            self.check_window()
+            if self.started or self.settle_until != deadline:
+                raise Halt()
+            if time.perf_counter() >= deadline:
+                self.pause('未能确认结算或练习赛大厅，检查画面后按 F8 重试')
+                raise Halt()
+
+        verify()
+        try:
+            if self.desk.settle_once(verify, self.note, self.winner, self.settled_pages):
+                verify()
+                self.settle_until = 0
+                self.queue_match = 'practice-match'
+                self.note('已返回练习赛大厅，重新核对匹配按钮')
+        except BlockedInput as reason:
+            self.pause(str(reason) or '结算画面被遮挡')
+
     def tick(self):
         try:
             self._tick()
@@ -272,28 +366,43 @@ class Pilot:
             if self.desk.down(F8):
                 current = self.desk.target()
                 if current:
-                    if self.started and self.bound and current != self.bound:
+                    if (self.started or self.loop) and self.bound and current != self.bound:
                         self.note('窗口已更换，不能在本局切换句柄')
                         return
                     self.paused = False
                     self.bound = current
-                    self.note('已恢复，等待下一条建议')
+                    if self.settle_until:
+                        self.settle_until = time.perf_counter() + 45
+                    self.note('已恢复连续练习' if self.loop else '已恢复，等待下一条建议')
             return
         if not self.bound:
             self.bound = self.desk.target()
             if not self.bound:
                 return
         if self.desk.window() != self.bound:
-            if self.started:
+            if self.started or self.loop:
                 self.pause('游戏失焦或尺寸改变')
             else:
                 self.bound = None
             return
+        if self.settle_until:
+            self.settle()
+            return
+        if self.queued_until and not self.started:
+            if time.perf_counter() > self.queued_until:
+                self.stop.set()
+                self.note('未收到匹配回执，停止连续练习，不重复点击')
+            return
         if self.queue_match and not self.started:
             try:
-                if self.desk.queue_once(self.guard, self.note, self.queue_match):
+                if self.loop:
+                    self.desk.queue_once(self.guard, self.note, 'practice-match', claim=self.claim_queue)
+                elif self.desk.queue_once(self.guard, self.note, self.queue_match):
                     self.queue_match = False
-            except BlockedInput:
+            except BlockedInput as reason:
+                if self.loop:
+                    self.pause(str(reason) or '匹配按钮被遮挡')
+                    return
                 self.queue_match = False
                 self.blocked = '无法确认窗口点击位置，已取消自动匹配'
                 self.note(self.blocked)
@@ -333,6 +442,8 @@ class Pilot:
                 except Exception as exc:
                     self.pause(str(exc)[:55] or type(exc).__name__)
         finally:
+            self.stop.set()
+            self.cancel()
             self.desk.close()
 
 
@@ -618,22 +729,74 @@ class Desktop:
             raise Halt()
         self.press(bound, xy, guard, claim, swipe)
 
-    def queue_once(self, guard, note, mode):
+    def settle_once(self, guard, note, winner, sent):
+        # The game fades to black between the team screen and lobby dialog.
+        # Each page has its own evidence and may be acknowledged only once.
+        previous = None
+        for _ in range(2):
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if competitive(rgb):
+                if ranked_button(rgb):
+                    raise BlockedInput('出现排位按钮，停止续局')
+                if practice_banner(rgb):
+                    return True  # queue_once repeats the full menu checks.
+            page, xy = '战斗结果', None
+            if not sent:
+                xy = result_panel(self.view, image, rgb)
+            if not xy and '结算提示' not in sent:
+                page = '结算提示'
+                xy = result_dialog(self.view, image, rgb, winner)
+            guard()
+            if not xy:
+                time.sleep(.20)
+                return False
+            if previous:
+                name, pos = previous
+                if name != page or max(abs(a-b) for a, b in zip(pos, xy)) > 5:
+                    return False
+                self.tap(xy, guard, lambda: sent.add(page))
+                note(f'已点击{page}，等待练习赛大厅')
+                return False
+            previous = page, xy
+            time.sleep(.22)
+
+    def practice_text(self, image):
+        # Separate the bright label from the much darker countdown ribbon.
+        # The latter must be readable, even if the title alone is unambiguous.
+        label = self.view.read(image, (1320, 578, 1472, 716), 2, 236, preserve_text=True)
+        timer = self.view.read(image, (1342, 677, 1453, 712), 2, preserve_text=True)
+        return (len(timer) == 1 and any(c in timer[0][0] for c in ':：')
+                and practice_label(label + timer))
+
+    def queue_once(self, guard, note, mode, *, claim=None):
+        if mode not in ('practice-match', 'sports-match'):
+            raise BlockedInput('未知匹配模式')
+        if claim and mode != 'practice-match':
+            raise BlockedInput('连续模式只支持练习赛')
         practice = mode == 'practice-match'
         name = '练习赛' if practice else '排位'
         detect = practice_banner if practice else ranked_button
         for _ in range(2):
             image = self.frame(guard)
             rgb = pixels(image)
+            if practice and competitive(rgb) and ranked_button(rgb):
+                raise BlockedInput('出现排位按钮，已取消匹配')
             if not (competitive(rgb) and detect(rgb)):
                 note(f'等待{name}匹配按钮，其他模式不点击')
                 time.sleep(.28)
                 return False
+            if claim and not self.practice_text(image):
+                note('无法确认练习赛按钮文字或开放时间，不点击')
+                time.sleep(.28)
+                return False
             if _ == 0:
                 note(f'已识别{name}，准备单次匹配')
-                time.sleep(.85)
-        self.tap((1398, 645), guard)
-        note(f'已点击{name}匹配，本次不再排队')
+                for step in range(17):
+                    time.sleep(.05)
+                    guard()
+        self.tap((1398, 645), guard, claim)
+        note(f'已点击{name}匹配，等待选人数据')
         return True
 
     def wait_panel(self, guard, detect, timeout=18, *, obsolete=None):

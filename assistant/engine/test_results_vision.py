@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
-from vision import SIZE, View, result_panel, result_return, unsafe_result
+from vision import SIZE, View, result_dialog, result_panel, result_return, unsafe_result
 
 
 class ResultVision(unittest.TestCase):
@@ -151,6 +151,67 @@ class ResultPanel(unittest.TestCase):
             view.read(image, self.header, .35, 225)
         self.assertEqual(operations, [(255, 0), (133, 96)])
         self.assertTrue(all(type(n) is int for n in operations[-1]))
+
+
+class ResultDialog(unittest.TestCase):
+    def setUp(self):
+        self.image = object()
+        self.message = (10, 355, 1590, 546)
+        self.button = (685, 575, 915, 648)
+        self.lines = {
+            self.message: [('恭 喜 你 获 得 了 胜 利', (799, 453))],
+            self.button: [('确 认', (800, 609))],
+        }
+        self.pixels = {
+            (15, 340): (145, 170, 231),
+            (15, 447): (236, 242, 250), (1580, 447): (236, 242, 250),
+            (745, 606): (57, 85, 151), (849, 606): (57, 85, 151),
+            (635, 606): (230, 235, 240), (967, 606): (235, 241, 245),
+        }
+        self.view = Mock()
+        self.view.read.side_effect = lambda image, box, *args, **kw: self.lines[box]
+
+    def locate(self, winner='player'):
+        return result_dialog(self.view, self.image, lambda x, y: self.pixels[x, y], winner)
+
+    def test_single_victory_confirmation_uses_ocr_center(self):
+        self.assertEqual(self.locate(), (800, 609))
+        self.assertEqual(self.view.read.call_args_list, [
+            call(self.image, self.message, 1, preserve_text=True),
+            call(self.image, self.button, 2, preserve_text=True),
+        ])
+        self.lines[self.button] = [('确认', (805, 607))]
+        self.assertEqual(self.locate(), (805, 607))
+
+    def test_unknown_or_conflicting_winner_does_not_dismiss(self):
+        for winner in (None, '', 'player2', 'draw', 'enemy'):
+            self.assertIsNone(self.locate(winner))
+        for text in ('战斗失败', '本场比赛为平局', '恭喜你获得了胜利？', '恭喜你获得了胜利再来一局'):
+            self.lines[self.message] = [(text, (799, 453))]
+            self.assertIsNone(self.locate())
+
+    def test_extra_text_or_misplaced_labels_block_confirmation(self):
+        for box, rows in [
+            (self.message, []), (self.button, []),
+            (self.message, self.lines[self.message] + [('购买药剂', (813, 497))]),
+            (self.message, [('恭喜你获得了胜利', (250, 453))]),
+            (self.button, [('确认', (895, 609))]),
+            (self.button, [('确认', (800, 609)), ('取消', (700, 604))]),
+            (self.button, [('确定', (800, 609))]),
+            (self.button, [('确认￥1', (800, 609))]),
+        ]:
+            with self.subTest(rows=rows), patch.dict(self.lines, {box: rows}):
+                self.assertIsNone(self.locate())
+
+    def test_second_button_or_missing_border_blocks_before_ocr(self):
+        for xy in ((15, 340), (15, 447), (1580, 447), (745, 606), (849, 606)):
+            with patch.dict(self.pixels, {xy: (12, 12, 12)}):
+                self.assertIsNone(self.locate())
+        for x in (635, 967):
+            for blue in ((57, 85, 151), (66, 158, 247)):
+                with patch.dict(self.pixels, {(x, 606): blue}):
+                    self.assertIsNone(self.locate())
+        self.view.read.assert_not_called()
 
 
 if __name__ == '__main__':

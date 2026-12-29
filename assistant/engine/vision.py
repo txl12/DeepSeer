@@ -197,6 +197,11 @@ def result_return(lines):
     return buttons[0]
 
 
+def _inside(xy, box):
+    return (isinstance(xy, tuple) and len(xy) == 2 and all(type(n) is int for n in xy)
+            and box[0] <= xy[0] < box[2] and box[1] <= xy[1] < box[3])
+
+
 def result_panel(view, image, rgb):
     """Locate the verified 6-card result screen's own continue prompt."""
     def gold(x, y):
@@ -215,25 +220,55 @@ def result_panel(view, image, rgb):
     header = (1080, 55, 1460, 330)
     footer = (1115, 790, 1460, 880)
 
-    def inside(xy, box):
-        return (isinstance(xy, tuple) and len(xy) == 2 and all(type(n) is int for n in xy)
-                and box[0] <= xy[0] < box[2] and box[1] <= xy[1] < box[3])
-
     for text, xy in full:
         label = clean(text)
-        if '返回' in label or ('继续' in label and not inside(xy, footer)):
+        if '返回' in label or ('继续' in label and not _inside(xy, footer)):
             return None
     title = view.read(image, header, .35, 225, preserve_text=True)
-    if len(title) != 1 or not inside(title[0][1], header):
+    if len(title) != 1 or not _inside(title[0][1], header):
         return None
     verdict = clean(title[0][0])
     if not RESULT_TITLE.fullmatch(verdict) or verdict.endswith(('结果', '结算')):
         return None
     prompt = view.read(image, footer, 1, preserve_text=True)
     if (len(prompt) != 1 or clean(prompt[0][0]) != '点击任意位置继续'
-            or not inside(prompt[0][1], footer)):
+            or not _inside(prompt[0][1], footer)):
         return None
     return result_return([*title, *prompt])
+
+
+def result_dialog(view, image, rgb, winner):
+    """Accept only a verified winner-specific notice with one central button."""
+    # Only this exact second-screen message has been verified in the client.
+    if winner != 'player':
+        return None
+
+    def near(x, y, color):
+        return all(abs(a-b) <= 16 for a, b in zip(rgb(x, y), color))
+
+    if not (near(15, 340, (145, 170, 231))
+            and all(near(x, 447, (236, 242, 250)) for x in (15, 1580))
+            and all(near(x, 606, (57, 85, 151)) for x in (745, 849))):
+        return None
+    for x in (635, 967):
+        r, g, b = rgb(x, 606)
+        if b > 110 and b - r >= 50 and b - g >= 28:
+            return None  # Also reject the bright-blue variant of a second button.
+
+    def single_line(box, scale, expected, center):
+        rows = view.read(image, box, scale, preserve_text=True)
+        if len(rows) != 1:
+            return None
+        text, xy = rows[0]
+        # Keep punctuation, prices and every other non-space character.
+        if (''.join(text.split()) != expected or not _inside(xy, box)
+                or any(abs(a-b) > 20 for a, b in zip(xy, center))):
+            return None
+        return xy
+
+    if not single_line((10, 355, 1590, 546), 1, '恭喜你获得了胜利', (799, 453)):
+        return None
+    return single_line((685, 575, 915, 648), 2, '确认', (799, 609))
 
 
 def medicine(lines, item_id):

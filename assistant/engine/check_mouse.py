@@ -1,4 +1,4 @@
-"""Offline by default. --watch is read-only. --hover probes the lobby bar."""
+"""Offline by default. Only --menu uses the physical mouse."""
 import argparse
 from collections import Counter
 import ctypes as c
@@ -259,10 +259,56 @@ def hover_test(desk):
     return results
 
 
+def lobby_visible(desk, im):
+    labels = desk.view.read(im, (732, 828, 1369, 890))
+    names = dict(labels)
+    return (all(name in names for name in ('精灵', '图鉴', '物品', '战队', '基地'))
+            and abs(names['图鉴'][0] - 940) <= 10 and abs(names['图鉴'][1] - 858) <= 8)
+
+
+def atlas_visible(desk, im):
+    if not all(min(im.getpixel(p)) > 180 for p in [(102, 32), (115, 21), (115, 43)]):
+        return False
+    return all(term in ''.join(t for t, _ in desk.view.read(im, rect))
+               for term, rect in [('图鉴', (1220, 23, 1500, 102)),
+                                  ('图鉴等级', (1411, 708, 1589, 780))])
+
+
+def menu_test(desk, action):
+    # Explicitly limited to the two sides of the illustrated atlas menu.
+    # A separate invocation is required for each transition.
+    source, target, xy = {
+        'atlas': (lobby_visible, atlas_visible, (939, 820)),
+        'back': (atlas_visible, lobby_visible, (108, 32)),
+    }[action]
+    bound = desk.target()
+    start = desk.mouse.pointer()
+
+    def check():
+        if not bound or desk.target() != bound or desk.down(F9):
+            raise Halt('Game unavailable, focus changed or F9 pressed')
+
+    for _ in range(2):
+        if not source(desk, desk.frame(check)):
+            raise Halt('Expected menu not verified')
+        time.sleep(.07)
+    if desk.mouse.pointer() != start or desk.mouse.busy(False):
+        raise Halt('Manual input detected before click')
+    desk.tap(xy, check)
+    print('Cursor restored:', desk.mouse.pointer() == start)
+    for _ in range(10):
+        time.sleep(.18)
+        if target(desk, desk.frame(check)):
+            print('Menu transition verified:', action)
+            return
+    raise Halt('No destination confirmation. No retry.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--hover', action='store_true', help='Check two fixed lobby regions without clicking or pressing keys')
+    modes.add_argument('--menu', choices=('atlas', 'back'), help='Physically click the verified atlas or back button once')
     modes.add_argument('--watch', type=int, nargs='?', const=10, metavar='SECONDS',
                        help='Read window status and receipt summaries for 1-300 seconds (default 10)')
     parser.add_argument('--package', type=Path, help='Read .autobattle logs from this package with --watch')
@@ -273,10 +319,13 @@ def main():
         return watch(args.watch, args.package or Path(__file__).resolve().parents[1])
     if args.package:
         parser.error('--package requires --watch')
-    if args.hover:
-        d = Desktop()
+    if args.hover or args.menu:
+        d = Desktop(mouse=True) if args.menu else Desktop()
         try:
-            hover_test(d)
+            if args.menu:
+                menu_test(d, args.menu)
+            else:
+                hover_test(d)
         except Halt as reason:
             raise SystemExit(str(reason) or 'Menu check stopped')
         finally:

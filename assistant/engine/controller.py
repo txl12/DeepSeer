@@ -40,7 +40,7 @@ class Pilot:
         self.last_turn = 0
         self.desk = desktop if desktop is not None else Desktop()
         mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
-        self.note('助手已就绪，等待' + mode)
+        self.note('助手已就绪，使用窗口消息，等待' + mode)
         self.thread = None
         if threaded:
             self.thread = threading.Thread(target=self.run, daemon=True, name='DeepSeer input')
@@ -244,17 +244,58 @@ def pixels(image):
     return lambda x, y: data[x, y]
 
 
+class WindowInput:
+    """Send client-area messages only to the bound HWND. No system input."""
+    MOVE, DOWN, UP, LEFT = 0x200, 0x201, 0x202, 1
+
+    def __init__(self, user32):
+        self.post = user32.PostMessageW
+        self.post.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        self.post.restype = w.BOOL
+
+    @staticmethod
+    def point(size, xy):
+        x, y = xy
+        if not (0 <= x < size[-2] and 0 <= y < size[-1]):
+            raise ValueError('坐标超出游戏客户区')
+        return (y << 16) | x
+
+    def send(self, hwnd, message, buttons, point):
+        if not self.post(hwnd, message, buttons, point):
+            raise c.WinError(c.get_last_error())
+
+    def press(self, bound, xy, guard, claim=None, swipe=False):
+        hwnd, size = bound
+        point = self.point(size, xy)
+        guard()
+        self.send(hwnd, self.MOVE, 0, point)
+        time.sleep(.045)
+        guard()
+        if claim:
+            claim()
+        self.send(hwnd, self.DOWN, self.LEFT, point)
+        try:
+            time.sleep(.075)
+            if swipe:
+                x, y = xy
+                for i in range(1, 21):
+                    guard()
+                    point = self.point(size, (x, y - min(320, y-100)*i//20))
+                    self.send(hwnd, self.MOVE, self.LEFT, point)
+                    time.sleep(.018)
+        finally:
+            # Release the original HWND even if the foreground has changed.
+            self.send(hwnd, self.UP, 0, point)
+
+
 class Desktop:
     def __init__(self):
         u = self.u = c.WinDLL('user32', use_last_error=True)
         u.GetForegroundWindow.restype = w.HWND
-        u.WindowFromPoint.argtypes = [w.POINT]
-        u.WindowFromPoint.restype = w.HWND
-        u.GetAncestor.argtypes = [w.HWND, w.UINT]
-        u.GetAncestor.restype = w.HWND
+        self.input = WindowInput(u)
         u.GetWindowTextW.argtypes = u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
         u.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
-        u.ClientToScreen.argtypes = u.ScreenToClient.argtypes = [w.HWND, c.POINTER(w.POINT)]
+        u.ClientToScreen.argtypes = [w.HWND, c.POINTER(w.POINT)]
         u.SetProcessDPIAware()
         self.view = View()
 
@@ -270,21 +311,6 @@ class Desktop:
                 and u.GetClassNameW(hwnd, cls, len(cls)) and u.GetClientRect(hwnd, c.byref(rect))):
             return None, None
         return hwnd, [title.value, cls.value, rect.right, rect.bottom]
-
-    def point(self, hwnd, size, xy=None):
-        u, p = self.u, w.POINT()
-        if xy is None:
-            if not u.GetCursorPos(c.byref(p)) or not u.ScreenToClient(hwnd, c.byref(p)):
-                raise RuntimeError('不能读取鼠标坐标')
-        else:
-            p.x, p.y = xy
-        if not (0 <= p.x < size[-2] and 0 <= p.y < size[-1]):
-            raise RuntimeError('坐标超出游戏窗口')
-        client = [p.x, p.y]
-        if (not u.ClientToScreen(hwnd, c.byref(p))
-                or u.GetAncestor(u.WindowFromPoint(p), 2) != hwnd):
-            raise RuntimeError('目标被遮挡')
-        return client, p
 
     def target(self):
         hwnd, size = self.window()
@@ -306,32 +332,13 @@ class Desktop:
         return image
 
     def press(self, bound, xy, guard, claim=None, swipe=False):
-        guard()
-        u = self.u
-        _, point = self.point(*bound, xy)
-        if any(self.down(k) for k in (1, 2, 16, 17, 18)) or not u.SetCursorPos(point.x, point.y):
-            raise RuntimeError('鼠标或修饰键被占用')
-        time.sleep(.045)
-        cursor = w.POINT()
-        guard()
-        if (self.window() != bound or not u.GetCursorPos(c.byref(cursor))
-                or (cursor.x, cursor.y) != (point.x, point.y)
-                or u.GetAncestor(u.WindowFromPoint(cursor), 2) != bound[0] or self.down(1)):
-            raise RuntimeError('鼠标位置改变，操作已取消')
-        if claim:
-            claim()
-        u.mouse_event(2, 0, 0, 0, 0)
-        try:
-            time.sleep(.075)
-            if swipe:
-                for i in range(1, 21):
-                    guard()
-                    _, p = self.point(*bound, (xy[0], xy[1]-min(320, xy[1]-100)*i//20))
-                    if not u.SetCursorPos(p.x, p.y):
-                        raise Halt()
-                    time.sleep(.018)
-        finally:
-            u.mouse_event(4, 0, 0, 0, 0)
+        def check():
+            guard()
+            if self.window() != bound:
+                raise Halt()
+            if any(self.down(k) for k in (1, 2, 16, 17, 18)):
+                raise RuntimeError('正在手动操作，已停止发送窗口消息')
+        self.input.press(bound, xy, check, claim, swipe)
 
     def tap(self, xy, guard, claim=None, swipe=False):
         guard()

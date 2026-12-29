@@ -1,48 +1,50 @@
-"""Opt-in local smoke test. Only clicks the two controls owned by this process."""
-import tkinter as tk
-from controller import Desktop, Halt
+"""Local Windows self-test. Does not attach to a game or move the cursor."""
+import ctypes as c
+from ctypes import wintypes as w
+from controller import WindowInput
+
+
+def cursor(u):
+    p = w.POINT()
+    if not u.GetCursorPos(c.byref(p)):
+        raise c.WinError(c.get_last_error())
+    return p.x, p.y
+
 
 def main():
-    desktop = Desktop()
-    root = tk.Tk()
-    root.title('DeepSeer 鼠标自检')
-    root.geometry('420x160')
-    root.attributes('-topmost', True)
-    hits = []
-    tk.Label(root, text='独立测试窗口 · 验证两次点击后自动关闭').pack(pady=10)
-    steps = []
-    for i, label in enumerate(('模拟打开精灵', '模拟选择精灵')):
-        x = 110 + 200*i
-        tk.Button(root, text=label, command=lambda i=i: hits.append(i)).place(
-            x=x, y=95, width=155, height=55, anchor='center')
-        steps.append({'xy': [x, 95]})
-    root.update()
-    root.focus_force()
-    root.update()
-    owner = desktop.u.GetAncestor(root.winfo_id(), 2)
-    def check():
-        hwnd, size = desktop.window()
-        if not owner or hwnd != owner:
-            print('SKIP: test window not in foreground')
-            root.destroy()
-            return
-        def valid():
-            if desktop.window() != (owner, size) or desktop.down(0x78):
-                raise Halt()
-        def work():
-            try:
-                for step in steps:
-                    desktop.press((owner, size), step['xy'], valid)
-            finally:
-                root.after(250, root.destroy)
-        import threading
-        threading.Thread(target=work, daemon=True).start()
-    root.after(400, check)
-    root.after(5000, root.destroy)
-    root.mainloop()
-    print('Button callbacks:', hits)
-    if hits != [0, 1]:
-        raise SystemExit(1)
+    u = c.WinDLL('user32', use_last_error=True)
+    u.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
+                                  c.c_int, c.c_int, c.c_int, c.c_int,
+                                  w.HWND, w.HMENU, w.HINSTANCE, c.c_void_p]
+    u.CreateWindowExW.restype = w.HWND
+    u.DestroyWindow.argtypes = [w.HWND]
+    u.PeekMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
+    # HWND_MESSAGE keeps our test endpoint off the desktop.
+    hwnd = u.CreateWindowExW(0, 'STATIC', 'DeepSeer input test', 0, 0, 0,
+                             1600, 900, w.HWND(-3), None, None, None)
+    if not hwnd:
+        raise c.WinError(c.get_last_error())
+    try:
+        device = WindowInput(u)
+        start = cursor(u)
+        for xy, drag in [((75, 773), False), ((75, 773), False), ((340, 765), True)]:
+            device.press((hwnd, (1600, 900)), xy, lambda: None, swipe=drag)
+        received = []
+        msg = w.MSG()
+        while u.PeekMessageW(c.byref(msg), hwnd, device.MOVE, device.UP, 1):
+            if msg.hWnd != hwnd:
+                raise RuntimeError('unexpected destination')
+            received.append((msg.message, msg.wParam, msg.lParam & 65535, msg.lParam >> 16))
+        click = [(device.MOVE, 0, 75, 773), (device.DOWN, 1, 75, 773), (device.UP, 0, 75, 773)]
+        expected = click * 2 + [(device.MOVE, 0, 340, 765), (device.DOWN, 1, 340, 765)]
+        expected.extend((device.MOVE, 1, 340, 765 - 16*i) for i in range(1, 21))
+        expected.append((device.UP, 0, 340, 445))
+        if received != expected:
+            raise RuntimeError(f'Unexpected message sequence ({len(received)} events)')
+        print('HWND received double click and swipe, messages:', len(received))
+        print('System cursor unchanged:', cursor(u) == start)
+    finally:
+        u.DestroyWindow(hwnd)
 
 
 if __name__ == '__main__':

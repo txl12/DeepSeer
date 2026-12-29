@@ -480,7 +480,7 @@ class Session:
     def settle(self, rec):
         rt = self.rt
         t = rec['turn']
-        settled = settlement_round(rec, t)
+        settled = settlement_round(rec, t, completed_rounds(self.history))
         notes = []
         truth = safe_state(rec.get('state'), notes, '结算')
         self.replace(rec.get('replacements'), t)
@@ -721,7 +721,7 @@ class Session:
                 buffs85.read(round_drains(live['current'], parsed, []), parsed, [], rt, b)
                 entries = hud110.inventory(rt, live['current'], parsed, history)
                 self.write('scene', len(history) + 1, entries=entries)
-                self.latest = (len(history) + 1, not parsed['player']['hp'])
+                self.latest = (completed_rounds(history) + 1, not parsed['player']['hp'])
                 if self.locked != self.latest:
                     self.locked = None
             winner = b.get('result', {}).get('winner') if b.get('result') else None

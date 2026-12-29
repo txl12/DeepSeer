@@ -27,7 +27,7 @@ class Plan:
     def key(self):
         # All bans / reserves are submitted as a group. A replacement and
         # a subsequent skill can legitimately occur in the same turn.
-        return self.battle, self.phase, 0 if self.phase in DRAFT else self.turn
+        return self.battle, self.phase, 0 if self.phase in DRAFT else (self.server_round or self.turn)
 
 
 def positive(n):
@@ -130,14 +130,25 @@ def current_valid(live):
     return True
 
 
-def settlement_round(record, index):
+def settlement_round(record, index, previous=0):
     """A missing receipt advances the game clock but leaves no history row."""
     value = record.get('server_round')
-    return value if positive(value) and index <= value < 2**31 else index
+    minimum = max(previous + 1, index)
+    # Keep a previously confirmed gap when a later row has no round field.
+    # The client and visible_round support up to three digits.
+    return value if positive(value) and minimum <= value <= 999 else minimum
+
+
+def round_numbers(history):
+    """Map dense history indexes to completed game rounds, including the opening."""
+    rounds = [0]
+    for index, record in enumerate(history, 1):
+        rounds.append(settlement_round(record, index, rounds[-1]))
+    return rounds
 
 
 def completed_rounds(history):
-    return settlement_round(history[-1], len(history)) if history else 0
+    return round_numbers(history)[-1]
 
 
 def clock_correction(pre, completed, dense):
@@ -150,8 +161,12 @@ def clock_correction(pre, completed, dense):
 
 def decision_round(history, turn):
     """History is indexed by receipt order. Network gaps skip server rounds."""
-    if positive(turn) and 1 < turn <= len(history) + 1:
-        return settlement_round(history[turn-2], turn-1) + 1
+    return _decision_at(round_numbers(history), turn)
+
+
+def _decision_at(rounds, turn):
+    if positive(turn) and turn <= len(rounds):
+        return rounds[turn-1] + 1
     return turn
 
 
@@ -195,15 +210,15 @@ def display_round(msg, result):
     if not isinstance(history, list) or not all(isinstance(r, dict) for r in history):
         return result
     shown = result
+    rounds = round_numbers(history)
     idx = result.get('turn')
     if positive(idx):
-        turn = (completed_rounds(history) if history and result['type'] == 'end'
-                else decision_round(history, idx))
+        turn = rounds[-1] if history and result['type'] == 'end' else _decision_at(rounds, idx)
         if turn != idx:
             shown = dict(result, record_turn=idx, turn=turn)
-    if shown.get('curve') and completed_rounds(history) > len(history):
+    if shown.get('curve') and rounds[-1] > len(history):
         shown = dict(shown)
-        shown['curve'] = [dict(p, turn=decision_round(history, p['turn'])) for p in shown['curve']]
+        shown['curve'] = [dict(p, turn=_decision_at(rounds, p['turn'])) for p in shown['curve']]
     return shown
 
 
@@ -308,18 +323,25 @@ def receipt(plan, msg):
         return None
     target = plan.ids[0]
     live = battle.get('_live', {})
-    if (plan.phase == 'replace' and live.get('round') == plan.turn
+    history = battle.get('turns', [])
+    rounds = round_numbers(history)
+    expected = plan.server_round or plan.turn
+    if (plan.phase == 'replace' and live.get('round') == len(history) + 1
+            and rounds[-1] + 1 == expected
             and live.get('current', {}).get('player', {}).get('pet_id') == target):
         return '补位已上场'
-    history = battle.get('turns', [])
-    if len(history) < plan.turn:
+    # Late receipts can renumber every subsequent history row. Locate our
+    # action by the same round used for claiming it, never by the old offset.
+    if rounds[-1] < expected:
         return None
-    record = history[plan.turn-1]
-    if record.get('turn') != plan.turn:
+    index = next(i for i, n in enumerate(rounds) if n >= expected)
+    record = history[index-1]
+    if record.get('turn') != index:
         return None
-    actual_round = record.get('server_round')
-    if positive(actual_round) and plan.server_round and plan.server_round != actual_round:
-        return f'第 {plan.server_round} 回合回执缺失，收到第 {actual_round} 回合，未核实'
+    if rounds[index] > expected:
+        return f'第 {expected} 回合回执缺失，收到第 {rounds[index]} 回合，未核实'
+    if record.get('server_round', index) != expected:
+        return None
     if plan.phase == 'replace':
         rows = [r for r in record.get('replacements', []) if r.get('side') == 'player']
         if not rows:

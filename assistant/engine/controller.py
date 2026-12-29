@@ -14,6 +14,7 @@ from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board
 F8, F9 = 0x77, 0x78
 ROUND_POLL = .32
 FOCUS_STABLE = .25
+MOUSE_STABLE = .25
 
 
 class Halt(Exception):
@@ -22,6 +23,12 @@ class Halt(Exception):
 
 class BlockedInput(Halt):
     """The target is obscured, or another input took precedence."""
+
+
+class MouseBusy(BlockedInput):
+    def __init__(self, cause, *, sent=False):
+        self.cause, self.sent = cause, sent
+        super().__init__(f'鼠标暂忙：{cause}（{"已发送" if sent else "未发送"}）')
 
 
 class Pilot:
@@ -44,12 +51,16 @@ class Pilot:
         self.paused = False
         self.focus_suspended = False
         self.focus_since = None
-        self.practice_panel = queue_match == 'practice-panel'
-        self.panel_mode = queue_match in ('panel', 'practice-panel')
+        self.mouse_wait = False
+        self.mouse_since = None
+        self.mouse_position = None
+        self.practice_panel = queue_match in ('practice-panel', 'practice-panel-manual')
+        self.manual_first = queue_match in ('panel', 'practice-panel-manual')
+        self.panel_mode = queue_match == 'panel' or self.practice_panel
         self.loop = queue_match == 'practice-loop' or self.panel_mode
         self.auto_play = queue_match != 'panel'
-        self.auto_next = queue_match in ('practice-loop', 'practice-panel')
-        self.queue_match = False if queue_match == 'panel' else 'practice-match' if self.loop else queue_match
+        self.auto_next = queue_match == 'practice-loop' or self.practice_panel
+        self.queue_match = False if self.manual_first else 'practice-match' if self.loop else queue_match
         self.play_after = 0
         self.next_after = 0
         self.menu_epoch = 0
@@ -74,7 +85,8 @@ class Pilot:
         self.desk.sample_round = self.sync.sample
         mode = ('连续练习赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
-        self.note('练习赛专用自动面板，等待游戏窗口' if self.practice_panel else
+        self.note('练习赛专用面板，请手动开始首局练习赛' if self.practice_panel and self.manual_first else
+                  '练习赛专用自动面板，等待游戏窗口' if self.practice_panel else
                   '只显示建议，首局请手动开始' if self.panel_mode else '助手已就绪，使用鼠标点击，等待' + mode)
         self.thread = None
         if threaded:
@@ -108,7 +120,7 @@ class Pilot:
                 self.auto_next = bool(next_game)
                 self.menu_epoch += 1
                 # Do not forget a matching click that already went out.
-                self.queue_match = ('practice-match' if self.practice_panel and self.auto_next
+                self.queue_match = ('practice-match' if self.practice_panel and not self.manual_first and self.auto_next
                                     and not self.started and not self.session and not self.finished
                                     and not self.queued_until else False)
                 self.settle_until = 0
@@ -179,6 +191,8 @@ class Pilot:
             self.resume_held = self.desk.down(F8)
             self.focus_suspended = False
             self.focus_since = None
+            self.mouse_wait = False
+            self.mouse_since = self.mouse_position = None
             self.paused = True
             if not self.loop:
                 self.queue_match = False
@@ -219,6 +233,30 @@ class Pilot:
                 self.settle_until = time.perf_counter() + 45
             prefix = '已恢复' if manual else '原游戏窗口已恢复'
             self.note(prefix + ('，等待新建议' if self.auto_play else '，仅显示建议'))
+
+    def defer_mouse(self, reason):
+        with self.pause_lock:
+            if self.paused or self.stop.is_set():
+                return
+            self.mouse_wait = True
+            self.mouse_since = self.mouse_position = None
+            self.note(str(reason) + '，空闲后重新验证')
+
+    def mouse_ready(self):
+        if not self.mouse_wait:
+            return True
+        sample = self.desk.mouse_idle_sample()
+        now = time.perf_counter()
+        if sample is None or sample != self.mouse_position:
+            self.mouse_position = sample
+            self.mouse_since = now if sample is not None else None
+            return False
+        if self.mouse_since is None or now - self.mouse_since < MOUSE_STABLE:
+            return False
+        self.mouse_wait = False
+        self.mouse_since = self.mouse_position = None
+        self.note('鼠标已空闲，重新验证当前操作')
+        return True
 
     def close(self):
         self.stop.set()
@@ -351,7 +389,8 @@ class Pilot:
                 self.note('缺少局号，连续练习已停止')
             return
         if self.loop and self.session is None:
-            manual = self.panel_mode and not self.practice_panel and not self.queued_until
+            manual = (self.panel_mode and not self.queued_until and
+                      (not self.practice_panel or (self.manual_first and not self.finished)))
             if not manual and (not self.queued_until or received > self.queued_until):
                 self.stop.set()
                 self.note('未核实本次练习赛匹配，连续练习已停止')
@@ -488,6 +527,8 @@ class Pilot:
                     self.settle_until = 0
                     self.queue_match = 'practice-match'
                 self.note('已返回练习赛大厅，重新核对匹配按钮')
+        except MouseBusy as reason:
+            self.defer_mouse(reason)
         except BlockedInput as reason:
             self.pause(str(reason) or '结算画面被遮挡')
 
@@ -537,6 +578,8 @@ class Pilot:
             else:
                 self.bound = None
             return
+        if not self.mouse_ready():
+            return
         if self.settle_until:
             self.settle()
             return
@@ -557,6 +600,11 @@ class Pilot:
                     self.desk.queue_once(check_menu, self.note, 'practice-match', claim=self.claim_queue)
                 elif self.desk.queue_once(self.guard, self.note, self.queue_match):
                     self.queue_match = False
+            except MouseBusy as reason:
+                self.defer_mouse(reason)
+                if reason.sent and not self.queued_until:
+                    self.queue_match = False
+                return
             except BlockedInput as reason:
                 if self.loop:
                     self.pause(str(reason) or '匹配按钮被遮挡')
@@ -570,6 +618,7 @@ class Pilot:
             self.monitor()
             return
         plan = job[0]
+        retry_job = False
         try:
             self.guard(job)
             if self.reported_gap:
@@ -578,6 +627,11 @@ class Pilot:
                 return
             self.note(f'{plan.phase} {plan.server_round or plan.turn} · {plan.label} · 等待面板')
             self.desk.play(plan, lambda: self.guard(job), lambda: self.claim(job), self.note)
+        except MouseBusy as reason:
+            self.defer_mouse(reason)
+            # Do not re-date or re-send a claimed action. Only a still-current
+            # unsent plan can be rechecked by the existing frame/snapshot guard.
+            retry_job = (not reason.sent and plan.key not in self.sent and job is self.pending)
         except BlockedInput as reason:
             if job is self.pending:
                 prefix = f'第 {plan.server_round} 回合 · ' if plan.server_round else ''
@@ -587,7 +641,7 @@ class Pilot:
             if job is self.pending and not self.paused:
                 self.note(self.sync.gap or '本回合面板未就绪或已超时')
         finally:
-            if job is self.pending:
+            if job is self.pending and not retry_job:
                 self.pending = None
 
     def run(self):
@@ -673,6 +727,8 @@ class MouseInput:
         u.SendInput.restype = w.UINT
         u.SetCursorPos.argtypes = [c.c_int, c.c_int]
         u.GetCursorPos.argtypes = [c.POINTER(w.POINT)]
+        u.GetClipCursor.argtypes = [c.POINTER(w.RECT)]
+        u.GetClipCursor.restype = w.BOOL
 
     def pointer(self):
         p = w.POINT()
@@ -696,36 +752,48 @@ class MouseInput:
         if (not self.u.ClientToScreen(hwnd, c.byref(p))
                 or self.u.WindowFromPoint(p) != hwnd):
             raise BlockedInput('游戏按钮被遮挡')
+        clip = w.RECT()
+        if (not self.u.GetClipCursor(c.byref(clip)) or not
+                (clip.left <= p.x < clip.right and clip.top <= p.y < clip.bottom)):
+            raise BlockedInput('目标在鼠标限制范围之外')
         return p.x, p.y
 
     def busy(self, held):
         keys = (2, 4, 16, 17, 18) if held else (1, 2, 4, 16, 17, 18)
         return any(self.u.GetAsyncKeyState(k) & 0x8000 for k in keys)
 
-    def press(self, bound, xy, guard, claim=None, swipe=False, *, double=False):
+    def press(self, bound, xy, guard, claim=None, swipe=False, *, double=False, restore_guard=None):
         guard()
+        sent = False
+        aborted = False
         if self.busy(False):
-            raise BlockedInput('检测到手动输入')
+            raise MouseBusy('按键占用/移动前')
         original = self.pointer()
         start = self.project(bound, xy)
         last = start
 
         def verify(held=False):
             guard()
-            if self.busy(held) or self.pointer() != last:
-                raise BlockedInput('用户已接管鼠标')
+            phase = '拖动中' if held else '两次点击之间' if sent else '按下前'
+            if self.busy(held):
+                raise MouseBusy('按键占用/' + phase, sent=sent)
+            if self.pointer() != last:
+                raise MouseBusy('光标位置变化/' + phase, sent=sent)
             if self.project(bound, xy) != start:
                 raise BlockedInput('游戏位置改变')
 
         guard()
-        if self.pointer() != original or self.busy(False):
-            raise BlockedInput('检测到手动输入')
+        if self.busy(False):
+            raise MouseBusy('按键占用/移动前')
+        if self.pointer() != original:
+            raise MouseBusy('光标位置变化/移动前')
         self.move(start)
         try:
             time.sleep(.045)
             for i in range(2 if double else 1):
                 verify()
                 self.button(True)
+                sent = True
                 try:
                     if claim and not i:
                         claim()
@@ -744,9 +812,18 @@ class MouseInput:
                     time.sleep(.06)
             # Give Unity a frame to consume the release before restoring.
             time.sleep(.045)
+        except Halt:
+            aborted = True
+            raise
         finally:
-            if last != original and self.pointer() == last and not self.busy(False):
-                self.move(original)
+            # Only restore after normal completion or an unsent OS failure,
+            # never after a revoked gesture or into a different foreground app.
+            try:
+                if (not aborted and (restore_guard() if restore_guard else guard())
+                        and last != original and self.pointer() == last and not self.busy(False)):
+                    self.move(original)
+            except Halt:
+                pass
 
 
 class GapNotice:
@@ -857,6 +934,11 @@ class Desktop:
             raise Halt()
         return image
 
+    def mouse_idle_sample(self):
+        if not self.mouse or self.mouse.busy(False):
+            return None
+        return self.mouse.pointer()
+
     def press(self, bound, xy, guard, claim=None, swipe=False, *, double=False):
         def check_target():
             guard()
@@ -864,7 +946,8 @@ class Desktop:
                 raise Halt()
 
         if self.mouse:
-            return self.mouse.press(bound, xy, check_target, claim, swipe, double=double)
+            return self.mouse.press(bound, xy, check_target, claim, swipe, double=double,
+                                    restore_guard=lambda: self.target() == bound)
         # This Unity client consumes button messages at the OS pointer, even
         # when their LPARAM and a preceding WM_MOUSEMOVE specify another point.
         # Never send an unverified click or a drag through this path.

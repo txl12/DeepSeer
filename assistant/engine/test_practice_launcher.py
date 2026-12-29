@@ -30,7 +30,7 @@ class PracticeLauncher(unittest.TestCase):
         caps = {38319: 0}
         for mode, queue in [('practice-loop', 'practice-loop'), ('practice-match', 'practice-match'),
                             ('sports-match', 'sports-match'), ('sports', False), ('panel', 'panel'),
-                            ('practice-panel', 'practice-panel')]:
+                            ('practice-panel', 'practice-panel'), ('practice-panel-manual', 'practice-panel-manual')]:
             with self.subTest(mode=mode):
                 self.pilot.reset_mock()
                 self.request.write_text(mode + '\n', encoding='ascii')
@@ -85,7 +85,7 @@ class PracticeLauncher(unittest.TestCase):
         self.assertIn('if [%1]==[] set "DEEPSEER_AUTOPLAY=practice-match"', before_start)
         options = re.findall(r'if /I "%~1"=="([\w-]+)" set "DEEPSEER_AUTOPLAY=([\w-]+)"', before_start)
         self.assertEqual(dict(options), dict(panel='panel', practice='practice-match', loop='practice-loop',
-                                             watch='sports', ranked='sports-match', **{'practice-panel':'practice-panel'}))
+                                             watch='sports', ranked='sports-match', **{'practice-panel':'practice-panel','practice-panel-manual':'practice-panel-manual'}))
         self.assertIn('if not defined DEEPSEER_AUTOPLAY goto usage', before_start)
         self.assertIn('exit /b 2', cmd.split(':usage\n', 1)[1].split(':missing\n', 1)[0])
         wrapper = (base / 'Practice-Loop.cmd').read_text(encoding='ascii')

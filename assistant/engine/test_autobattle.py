@@ -92,6 +92,17 @@ class Plans(unittest.TestCase):
         r['grid'][-1]['banned'] = True
         self.assertIsNone(plan_for(m, r))
 
+    def test_lineup_can_be_confirmed_by_first_roster(self):
+        plan = plan_for(*draft('lineup'))
+        m, _ = fight()
+        b = m['battle']
+        b['players']['player']['pets'] = [dict(pet_id=i) for i in (1, 12, 11, 10, 9, 8)]
+        self.assertEqual(receipt(plan, m), '出战六只及顺序一致')
+        b['players']['player']['pets'].reverse()
+        self.assertEqual(receipt(plan, m), '出战名单或顺序不同')
+        b['battle_id'] = 8
+        self.assertIsNone(receipt(plan, m))
+
     def test_click_and_settlement_are_separate(self):
         m, r = fight()
         p = plan_for(m, r)

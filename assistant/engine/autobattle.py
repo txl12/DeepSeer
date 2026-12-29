@@ -21,6 +21,7 @@ class Plan:
     label: str
     actor: int = 0
     server_round: int = 0
+    roster: tuple = ()
 
     @property
     def key(self):
@@ -93,8 +94,15 @@ def draft_plan(bp, result):
             return None
         slots.append(slot)
         ids.append(key)
+    roster = ()
+    if phase == 'lineup':
+        by_catch = {p['catch_time']: p['pet_id'] for p in bag}
+        ordered = dict.fromkeys([bp['my_starter'], *bp.get('my_lineup', []), *ids])
+        roster = tuple(by_catch[key] for key in ordered)
+        if len(by_catch) != 12 or len(roster) != 6 or len(set(roster)) != 6:
+            return None
     return Plan(bp['session_id'], phase, turn, phase, tuple(ids), tuple(slots),
-                ' / '.join(a.get('label', phase) for a in group))
+                ' / '.join(a.get('label', phase) for a in group), roster=roster)
 
 
 def current_valid(live):
@@ -225,6 +233,15 @@ def receipt(plan, msg):
     """Return a verdict only when the recorder has evidence for this action."""
     if plan.phase in DRAFT:
         bp = msg.get('bp', {})
+        # Sometimes the final draft echo is only written by the recorder.
+        # The initial six and their order independently verify our picks.
+        battle = msg.get('battle') or {}
+        if (plan.phase == 'lineup' and plan.roster and battle.get('battle_id') == plan.battle
+                and battle.get('_live', {}).get('trigger') == 'battle_begin'):
+            pets = battle.get('players', {}).get('player', {}).get('pets', [])
+            ids = tuple(p.get('pet_id') for p in pets)
+            if len(ids) == 6 and all(map(positive, ids)):
+                return '出战六只及顺序一致' if ids == plan.roster else '出战名单或顺序不同'
         if bp.get('session_id') != plan.battle:
             return None
         if plan.phase == 'starter':

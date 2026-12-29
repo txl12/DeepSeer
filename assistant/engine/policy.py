@@ -530,7 +530,7 @@ class Runtime:
         guess = common(self.pool.cfg)
         self.resist_own = {p['pet_id']: p.get('own_resistance', guess) for p in own}
         options['own_resist'] = [self.resist_own[k] for k in self.mine]
-        self.call(start=options)
+        started = self.call(start=options)
         opening = {'player': own[0]}
         other = next((p for p in players['enemy']['pets'] if p['pet_id'] == self.known_foe[0]), None)
         if other:
@@ -539,7 +539,12 @@ class Runtime:
             for side, pet in list(opening.items()):
                 if pet.get('max_hp') == 0:
                     opening[side] = {k: v for k, v in pet.items() if k not in ('hp', 'max_hp')}
-        self.call(state={'player': {'pet_id': lead, 'bench_hp': own}})
+        # Opening effects can put a different reserve on stage in the simulator.
+        # Align to battle_begin before the first bench HP correction.
+        initial = dict(pet_id=lead, bench_hp=own)
+        if started['player']['pet_id'] != lead:
+            initial['align'] = dict(action_type='switch', to_pet_id=lead, arrival=opening['player'])
+        self.call(state={'player': initial})
         return self.call(state=opening)
 
     def play(self, actions, speed_candidates=None, switchable=None):

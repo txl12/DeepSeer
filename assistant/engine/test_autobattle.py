@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autobattle import plan_for, receipt, start_auto
-from controller import Desktop, Pilot, F9
+from controller import Desktop, Pilot, F9, Halt
 from vision import competitive, medicine
 from autobattle import take_request, display_round
 from vision import practice_banner, ranked_button, visible_round, draft_question
@@ -192,6 +192,96 @@ class Integration(unittest.TestCase):
         self.assertIsNone(take_request(path))
 
 
+class RetryDesktop(Desktop):
+    def __init__(self):
+        self.taps = []
+        self.claims = 0
+        self.view = self
+        self.turn = 1
+        self.closed = False
+        self.messages = []
+
+    def read(self, image, rect, *options):
+        if rect[1] == 74:
+            return [(f'第{self.turn}回合', (799, 92))]
+        return [('高级活力药剂', (360, 762))]
+
+    def claim(self):
+        self.claims += 1
+
+    def frame(self, guard):
+        guard()
+        return self
+
+    def load(self):
+        return {}
+
+    def tap(self, xy, guard, claim=None, swipe=False):
+        guard()
+        if claim:
+            claim()
+        self.taps.append((xy, swipe))
+
+
+@patch('controller.time.sleep')
+class RetryTests(unittest.TestCase):
+    def setUp(self):
+        self.desk = RetryDesktop()
+        self.plan = plan_for(*fight('switch', to_pet_id=4))
+
+    def switch(self, guard=lambda: True):
+        d = self.desk
+        d.switch_pet(self.plan, guard, d.claim, d.messages.append)
+
+    def test_limit_and_one_claim(self, sleep):
+        with patch('controller.bar', return_value='bench'):
+            self.switch()
+        self.assertEqual(self.desk.claims, 1)
+        self.assertEqual(self.desk.taps, [((732, 773), swipe)
+                                        for swipe in (False, False, True, False, False)])
+        self.assertIn('上限', self.desk.messages[-1])
+
+    def test_closed_panel_never_retries(self, sleep):
+        with patch('controller.bar', return_value='skills'):
+            self.switch()
+        self.assertEqual(len(self.desk.taps), 2)
+
+    def test_changed_or_unknown_round_never_retries(self, sleep):
+        with patch('controller.bar', return_value='bench'):
+            for turn in (2, '?'):
+                self.desk.turn = turn
+                self.desk.taps.clear()
+                self.switch()
+                self.assertEqual(len(self.desk.taps), 2)
+
+    def test_waiting_cancels_before_retry(self, sleep):
+        d = self.desk
+        with tempfile.TemporaryDirectory() as root:
+            pilot = Pilot(root, desktop=FakeDesktop(), threaded=False)
+            pilot.tick()
+            pilot.observe(*fight('switch', to_pet_id=4), time.perf_counter())
+            job = pilot.pending
+            def cancel(delay):
+                if len(d.taps) >= 2:
+                    pilot.before({'type': 'waiting'})
+            sleep.side_effect = cancel
+            with self.assertRaises(Halt):
+                self.switch(lambda: pilot.guard(job))
+            self.assertEqual(len(d.taps), 2)
+            pilot.close()
+
+    def test_retry_open_and_medicine(self, sleep):
+        d = self.desk
+        with patch('controller.bar', side_effect=['skills'] * 7 + ['bench'] * 2):
+            self.assertTrue(d.open_bench(self.plan, 'skills', lambda: True, d.messages.append))
+        self.assertEqual(d.taps, [((1380, 818), False)] * 2)
+        d.taps.clear()
+        with patch('controller.countdown', return_value=True), patch('controller.bar', return_value='other'):
+            d.use_item(plan_for(*fight('item', item_id=300018)), lambda: True, d.claim, d.messages.append)
+        self.assertEqual(d.taps, [((1500, 736), False), ((360, 762), True), ((360, 762), True)])
+        self.assertEqual(d.claims, 1)
+
+
 class Layout(unittest.TestCase):
     def test_lobby_requires_both_markers(self):
         def rgb(x, y):
@@ -218,8 +308,9 @@ class Layout(unittest.TestCase):
             self.assertIsNone(medicine(lines, 300018))
         self.assertIsNone(medicine([line], 300750))
 
+    @patch('controller.bar', return_value='bench')
     @patch('controller.time.sleep')
-    def test_model_slot_to_mouse(self, sleep):
+    def test_model_slot_to_mouse(self, sleep, panel):
         class Virtual(Desktop):
             def __init__(self):
                 self.taps = []

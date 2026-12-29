@@ -93,8 +93,12 @@ def bar(rgb):
         return b > 145 and b - r > 60 and g > r + 18
     if sum(blue(x, 770) for x in (315, 573, 831, 1089)) >= 3:
         return 'skills'
-    if (sum(max(rgb(x, 840)) < 125 for x in (55, 274, 493, 712, 931, 1150)) >= 5
-            and sum(max(rgb(x, 770)) > 118 for x in (66, 285, 504, 723, 942, 1161)) >= 3):
+    # With several defeated reserves only a single portrait might be bright.
+    dark = sum(max(rgb(x, 840)) < 125 for x in (55, 274, 493, 712, 931, 1150))
+    portraits = sum(max(rgb(x, 770)) > 118 for x in (66, 285, 504, 723, 942, 1161))
+    green = sum(rgb(x, 822)[1] > 150 and rgb(x, 822)[2] < 165
+                for x in (131, 350, 569, 788, 1007, 1226))
+    if dark >= 5 and (portraits >= 3 or green):
         return 'bench'
     return 'other'
 

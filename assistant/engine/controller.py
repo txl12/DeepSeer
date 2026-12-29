@@ -9,7 +9,7 @@ from autobattle import DRAFT, plan_for, receipt
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
                     draft_slot, medicine, draft_dialog, draft_question, practice_banner,
-                    ranked_button)
+                    ranked_button, visible_round)
 
 F8, F9 = 0x77, 0x78
 
@@ -255,7 +255,8 @@ class Desktop:
         self.view = View()
 
     def down(self, vk):
-        return bool(self.u.GetAsyncKeyState(vk) & 0x8000)
+        # Also notice a short stop key press between two image captures.
+        return bool(self.u.GetAsyncKeyState(vk) & (0x8001 if vk == F9 else 0x8000))
 
     def window(self):
         u = self.u
@@ -321,7 +322,7 @@ class Desktop:
             if swipe:
                 for i in range(1, 21):
                     guard()
-                    _, p = self.point(*bound, (xy[0], xy[1]-10*i))
+                    _, p = self.point(*bound, (xy[0], xy[1]-min(320, xy[1]-100)*i//20))
                     if not u.SetCursorPos(p.x, p.y):
                         raise Halt()
                     time.sleep(.018)
@@ -409,6 +410,107 @@ class Desktop:
             time.sleep(.39)
         note(f'{plan.phase} 确认框未通过检查，等待回执')
 
+    def same_round(self, image, plan, guard, note, *, strict=False):
+        if not plan.server_round:
+            return not strict
+        for scale in ((4, 3) if strict else (4,)):
+            shown = visible_round(self.view.read(image, (737, 74, 860, 112), scale))
+            guard()
+            if shown:
+                if shown == plan.server_round:
+                    return True
+                note(f'画面第 {shown} 回合，建议第 {plan.server_round} 回合，已丢弃过期建议')
+                return False
+        if strict:
+            note('无法复核当前回合，停止重试')
+        return not strict
+
+    def open_bench(self, plan, panel, guard, note):
+        if panel == 'bench':
+            return True
+        if plan.phase == 'replace':
+            self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
+            return True
+        for attempt in range(2):
+            self.tap((1380, 818), guard)
+            note('重试打开精灵栏' if attempt else '已点击精灵，等待换宠面板')
+            # Never toggle a panel that has already started opening.
+            consecutive = 0
+            for _ in range(7):
+                time.sleep(.065)
+                image = self.frame(guard)
+                panel = bar(pixels(image))
+                consecutive = consecutive + 1 if panel == 'bench' else 0
+                if consecutive == 2:
+                    return True
+            if panel != 'skills' or not self.same_round(image, plan, guard, note, strict=True):
+                return False
+        note('精灵栏未打开，未点击头像')
+        return False
+
+    def switch_pet(self, plan, guard, claim, note):
+        # Only this job may retry. Waiting, a new snapshot, F9 or lost focus
+        # invalidates guard(), even in the middle of a press or drag.
+        xy = (75 + 219 * (plan.slots[0]-1), 773)
+        for attempt, gesture in enumerate(('双击', '上滑', '双击')):
+            if attempt:
+                time.sleep(.46)
+                image = self.frame(guard)
+                if bar(pixels(image)) != 'bench':
+                    return
+                if not self.same_round(image, plan, guard, note, strict=True):
+                    return
+                if bar(pixels(self.frame(guard))) != 'bench':
+                    return
+            guard()
+            if gesture == '双击':
+                self.tap(xy, guard, claim if attempt == 0 else None)
+                time.sleep(.04)
+                guard()
+                self.tap(xy, guard)
+            else:
+                self.tap(xy, guard, swipe=True)
+            prefix = f'重试 {attempt}/2 · ' if attempt else ''
+            note(f'{prefix}已{gesture} {plan.label} 第 {plan.slots[0]} 格头像，等待回执')
+        time.sleep(.55)
+        if bar(pixels(self.frame(guard))) == 'bench':
+            note('换宠重试已达上限，未确认切换，等待新建议')
+
+    def use_item(self, plan, guard, claim, note):
+        self.tap((1500, 736), guard)
+        note('已点击道具，等待药品栏')
+        sent = 0
+        previous = None
+        for i in range(10):
+            time.sleep(.16)
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if not countdown(rgb):
+                if sent:
+                    return
+                continue
+            if sent and bar(rgb) in ('skills', 'bench'):
+                return
+            lines = self.view.read(image, (20, 480, 1330, 875), 2, 188 if i % 2 else None)
+            xy = medicine(lines, plan.ids[0])
+            if not xy:
+                continue
+            if sent:
+                if max(abs(a-b) for a, b in zip(xy, previous)) > 15:
+                    return
+                if not self.same_round(image, plan, guard, note, strict=True):
+                    return
+            if not countdown(pixels(self.frame(guard))):
+                return
+            self.tap(xy, guard, claim if not sent else None, swipe=True)
+            note(('重试一次 · ' if sent else '') + f'已上滑 {plan.label}，等待回执')
+            if sent:
+                return
+            sent, previous = 1, xy
+            time.sleep(.6)
+        if not sent:
+            note('未定位到唯一的对应药品，未滑动')
+
     def play(self, plan, guard, claim, note):
         if plan.phase in DRAFT:
             return self.draft(plan, guard, claim, note)
@@ -426,50 +528,17 @@ class Desktop:
             return None
 
         image, panel = self.wait_panel(guard, menu)
-        if plan.phase == 'fight' and plan.server_round:
-            from vision import visible_round
-            shown = visible_round(self.view.read(image, (737, 74, 860, 112), 4))
-            if shown and shown != plan.server_round:
-                note(f'画面第 {shown} 回合，建议第 {plan.server_round} 回合，已丢弃过期建议')
-                return
+        if not self.same_round(image, plan, guard, note):
+            return
         if plan.kind == 'switch':
-            if panel != 'bench':
-                if plan.phase == 'replace':
-                    self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
-                else:
-                    self.tap((1380, 818), guard)
-                    note('已点击精灵，等待换宠面板')
-                    self.wait_panel(guard, lambda im: bar(pixels(im)) == 'bench', 3)
-            # Both the resting and the raised card contain this portrait point.
-            # Claim only once, but recheck cancellation before the second press.
-            xy = (75 + 219 * (plan.slots[0]-1), 773)
-            self.tap(xy, guard, claim)
-            time.sleep(.045)
-            guard()
-            self.tap(xy, guard)
-            note(f'已双击 {plan.label} 第 {plan.slots[0]} 格头像，等待回执')
+            if self.open_bench(plan, panel, guard, note):
+                self.switch_pet(plan, guard, claim, note)
             return
         elif plan.kind == 'skill' and panel == 'skills':
             xy = (SKILLS[plan.slots[0]-1], 794)
             self.tap(xy, guard, claim)
         elif plan.kind == 'item' and panel == 'skills':
-            self.tap((1500, 736), guard)
-            note('已点击道具，等待药品栏')
-            for i in range(8):
-                time.sleep(.16)
-                image = self.frame(guard)
-                if not countdown(pixels(image)):
-                    continue
-                lines = self.view.read(image, (20, 480, 1330, 875), 2, 188 if i % 2 else None)
-                xy = medicine(lines, plan.ids[0])
-                if xy:
-                    if not countdown(pixels(self.frame(guard))):
-                        raise Halt()
-                    self.tap(xy, guard, claim, swipe=True)
-                    note(f'已上滑 {plan.label}，等待回执')
-                    return
-            note('未定位到唯一的对应药品，未滑动')
-            return
+            return self.use_item(plan, guard, claim, note)
         else:
             raise Halt()
         note(f'已点击 {plan.label} 第 {plan.slots[0]} 格，等待回执')

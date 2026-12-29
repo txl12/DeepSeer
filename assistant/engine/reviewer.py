@@ -56,6 +56,7 @@ class Look:
         self.disk = threading.Lock()
         self.jobs = queue.Queue()
         self.current = None
+        self.push_guard = None
         self.replies = 0
         self.proc = None
         self.dead = None
@@ -267,7 +268,13 @@ class Look:
         with self.lock:
             if self.current is not ticket:
                 return False
-            print(json.dumps(message, ensure_ascii=False, separators=(',', ':')), flush=True)
+            payload = json.dumps(message, ensure_ascii=False, separators=(',', ':'))
+            # OCR can advance even when the recorder sends no new frame
+            # to cancel this ticket. Check again at the last output boundary.
+            if self.push_guard is not None and not self.push_guard(ticket.reply):
+                self.current = None
+                return False
+            print(payload, flush=True)
         return True
 
     def finish(self, ticket, why, row=None):

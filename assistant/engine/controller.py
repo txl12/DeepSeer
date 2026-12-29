@@ -128,6 +128,14 @@ class Pilot:
                             status=self.sync.gap or f'第 {latest} 回合，已忽略旧建议', curve=[])
         return shown
 
+    def forecast_current(self, reply):
+        # Look receives the displayed server turn. Never compare its dense
+        # record_turn to OCR or carry this single match's clock into later games.
+        if self.session != (False, reply.get('battle_id')):
+            return True
+        return (not self.stop.is_set()
+                and reply.get('turn', 0) >= max(self.sync.data, self.sync.screen))
+
     def _observe(self, msg, result, received):
         if self.stop.is_set():
             return

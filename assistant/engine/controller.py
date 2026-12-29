@@ -3,6 +3,7 @@ import argparse
 import ctypes as c
 from ctypes import wintypes as w
 import json
+import subprocess
 import sys
 import time
 
@@ -267,6 +268,7 @@ def run(desktop, profile, live):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--start-assistant', action='store_true', help='先准备控制器，再打开同目录助手')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--record', metavar='KEY')
     mode.add_argument('--live', action='store_true')
@@ -287,6 +289,9 @@ def main():
     except FileExistsError:
         parser.error('已有控制器，若上次异常退出请先确认已关闭并删除 .autobattle/listening')
     try:
+        if args.start_assistant:
+            root = HOME.parent
+            subprocess.Popen([str(root / 'app' / 'SeerAssistant.exe')], cwd=root)
         run(desktop, profile, args.live or args.seer1600)
     finally:
         lock.unlink(missing_ok=True)

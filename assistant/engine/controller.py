@@ -40,6 +40,7 @@ class Pilot:
         self.sync = RoundSync()
         self.next_read = 0
         self.reported_gap = ''
+        self.notice_enabled = True
         self.desk = desktop if desktop is not None else Desktop()
         self.desk.sample_round = self.sync.sample
         mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
@@ -212,10 +213,26 @@ class Pilot:
                 raise Halt()
 
         self.desk.read_turn(self.desk.frame(idle), idle)
-        gap = self.sync.gap
+
+    def show_gap(self):
+        active = self.bound and not self.paused and not self.stop.is_set()
+        gap = self.sync.gap if active else ''
+        if gap and self.desk.window() != self.bound:
+            gap = ''
+        if not gap and not self.reported_gap:
+            return
         if gap != self.reported_gap:
             self.reported_gap = gap
-            self.note(gap or f'数据与画面重新同步，当前第 {self.sync.data} 回合')
+            if gap:
+                self.note(gap)
+            elif active and not self.sync.gap:
+                self.note(f'数据已更新至第 {self.sync.data} 回合')
+        if self.notice_enabled:
+            try:
+                self.desk.show_gap(self.bound, gap)
+            except OSError:
+                self.notice_enabled = False
+                self.note('无法显示回合提示，仍在核对画面')
 
     def claim(self, job):
         self.guard(job)
@@ -225,6 +242,14 @@ class Pilot:
         self.sent[plan.key] = plan
 
     def tick(self):
+        try:
+            self._tick()
+        finally:
+            self.show_gap()
+
+    def _tick(self):
+        if self.stop.is_set():
+            return
         if self.desk.down(F9):
             self.pause('F9')
             return
@@ -258,6 +283,8 @@ class Pilot:
             if self.sync.gap:
                 self.note(self.sync.gap)
                 return
+            if self.reported_gap:
+                self.show_gap()
             if plan.key in self.sent:
                 return
             self.note(f'{plan.phase} {plan.server_round or plan.turn} · {plan.label} · 等待面板')
@@ -331,6 +358,49 @@ class WindowInput:
             self.send(hwnd, self.UP, 0, point)
 
 
+class GapNotice:
+    """A click-through status line, owned and pumped by the input thread."""
+    def __init__(self, u):
+        self.u, self.hwnd, self.last = u, None, None
+        u.CreateWindowExW.argtypes = [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD,
+                                      c.c_int, c.c_int, c.c_int, c.c_int,
+                                      w.HWND, w.HMENU, w.HINSTANCE, c.c_void_p]
+        u.CreateWindowExW.restype = w.HWND
+        u.SetLayeredWindowAttributes.argtypes = [w.HWND, w.DWORD, w.BYTE, w.DWORD]
+        u.ShowWindow.argtypes = [w.HWND, c.c_int]
+        u.DestroyWindow.argtypes = [w.HWND]
+        u.PeekMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
+        u.DispatchMessageW.argtypes = [c.POINTER(w.MSG)]
+        u.DispatchMessageW.restype = w.LPARAM
+
+    def close(self):
+        if self.hwnd:
+            self.u.DestroyWindow(self.hwnd)
+            self.hwnd = self.last = None
+
+    def update(self, bound, text):
+        u, p = self.u, w.POINT()
+        if not text or not bound or not u.ClientToScreen(bound[0], c.byref(p)):
+            self.close()
+            return
+        if self.last != (p.x, p.y, text):
+            self.close()
+            # NOACTIVATE | LAYERED | TOOLWINDOW | TRANSPARENT | TOPMOST
+            flags = 0x08000000 | 0x80000 | 0x80 | 0x20 | 0x8
+            # Popup STATIC, centered below the round label, outside all OCR boxes.
+            self.hwnd = u.CreateWindowExW(flags, 'STATIC', text, 0x80800281,
+                                          p.x+610, p.y+124, 380, 28, None, None, None, None)
+            if not self.hwnd or not u.SetLayeredWindowAttributes(self.hwnd, 0, 238, 2):
+                error = c.WinError(c.get_last_error())
+                self.close()
+                raise error
+            u.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
+            self.last = p.x, p.y, text
+        msg = w.MSG()
+        while u.PeekMessageW(c.byref(msg), self.hwnd, 0, 0, 1):
+            u.DispatchMessageW(c.byref(msg))
+
+
 class Desktop:
     sample_round = None
 
@@ -343,6 +413,7 @@ class Desktop:
         u.ClientToScreen.argtypes = [w.HWND, c.POINTER(w.POINT)]
         u.SetProcessDPIAware()
         self.view = View()
+        self.notice = GapNotice(u)
 
     def down(self, vk):
         # Also notice a short stop key press between two image captures.
@@ -362,7 +433,11 @@ class Desktop:
         return (hwnd, size) if size == ['赛尔号', 'UnityWndClass', *SIZE] else None
 
     def close(self):
+        self.notice.close()
         self.view.close()
+
+    def show_gap(self, bound, text):
+        self.notice.update(bound, text)
 
     def frame(self, guard):
         guard()

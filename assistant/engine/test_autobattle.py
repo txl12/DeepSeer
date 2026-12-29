@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autobattle import plan_for, receipt, start_auto
-from controller import Desktop, Pilot, F9, Halt
+from controller import Desktop, Pilot, F9, Halt, WindowInput
 from vision import bar, competitive, medicine
 from autobattle import take_request, display_round
 from vision import practice_banner, ranked_button, visible_round, draft_question
@@ -129,6 +129,10 @@ class FakeDesktop:
         self.window_id = 1
         self.keys, self.plays = set(), []
         self.shown = 1
+        self.notice = ''
+
+    def show_gap(self, bound, text):
+        self.notice = text
 
     def frame(self, guard):
         guard()
@@ -183,6 +187,7 @@ class Integration(unittest.TestCase):
             self.assertFalse(self.p.sync.gap)
         self.sample(2)
         self.assertIn('画面第 2 回合', self.p.status)
+        self.assertIn('画面第 2 回合', self.desk.notice)
         self.send(m, r)
         reply = self.p.present(m, r)
         self.assertEqual((reply['type'], reply['turn']), ('stop', 2))
@@ -192,11 +197,22 @@ class Integration(unittest.TestCase):
         m['battle']['_live']['round'] = r['turn'] = 2
         self.send(m, r)
         self.assertFalse(self.p.sync.gap)
+        self.assertFalse(self.desk.notice)
         self.assertEqual(self.p.present(m, r)['turn'], 3)
         self.assertEqual(self.desk.plays, ['skill'])
         self.send(*fight())
         self.assertEqual(self.p.present(*fight())['type'], 'stop')
         self.assertEqual(self.desk.plays, ['skill'])
+
+    def test_losing_focus_removes_sync_notice(self):
+        self.send(*fight('pass'))
+        self.sample(2)
+        self.sample(2)
+        self.assertTrue(self.desk.notice)
+        self.desk.window_id = 2
+        self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.assertFalse(self.desk.notice)
 
     def test_ocr_recovery_requires_two_frames_and_never_replays_by_itself(self):
         self.send(*fight('pass'))
@@ -255,6 +271,36 @@ class Integration(unittest.TestCase):
         path.write_text('sports\n', encoding='ascii')
         os.utime(path, (0, 0))
         self.assertIsNone(take_request(path))
+
+
+@patch('controller.time.sleep')
+class WindowMessages(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.device = object.__new__(WindowInput)
+        self.device.post = lambda *args: self.events.append(args) or True
+        self.bound = (123, ['赛尔号', 'UnityWndClass', 1600, 900])
+
+    def test_cancel_drag_releases_only_the_original_window(self, sleep):
+        def check():
+            if len(self.events) >= 4:
+                raise Halt()
+        with self.assertRaises(Halt):
+            self.device.press(self.bound, (75, 773), check, swipe=True)
+        self.assertEqual([e[0] for e in self.events], [123] * 5)
+        self.assertEqual([e[1] for e in self.events], [0x200, 0x201, 0x200, 0x200, 0x202])
+        self.assertEqual(self.events[-1][2:], (0, (741 << 16) | 75))
+
+    def test_invalid_point_or_cancelled_press_never_sends_down(self, sleep):
+        for point in [(-1, 10), (1600, 0), (0, 900)]:
+            with self.assertRaises(ValueError):
+                self.device.press(self.bound, point, lambda: True)
+        def check():
+            if self.events:
+                raise Halt()
+        with self.assertRaises(Halt):
+            self.device.press(self.bound, (0, 0), check)
+        self.assertEqual(self.events, [(123, 0x200, 0, 0)])
 
 
 class RetryDesktop(Desktop):

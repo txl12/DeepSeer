@@ -10,6 +10,26 @@ from check_mouse import ReceiptLog, WindowProbe, classify, main
 
 
 class WatchTests(unittest.TestCase):
+    def test_summary_excludes_baseline_and_separates_sends_from_receipts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            active = folder / 'sports.log'
+            active.write_text('12:00:00 fight 1 目标 · 选择及执行一致\n', encoding='utf-8')
+            reader = ReceiptLog(folder)
+            reader.poll()
+            self.assertIn('没有新增操作回执', reader.summary())
+            with active.open('a', encoding='utf-8') as stream:
+                stream.write('12:00:01 已双击 目标，等待回执\n')
+            reader.poll()
+            self.assertIn('尚无执行回执', reader.summary())
+            with active.open('a', encoding='utf-8') as stream:
+                stream.write('12:00:02 fight 2 目标 · 选择及执行一致\n')
+                stream.write('12:00:03 fight 3 目标 · 结算动作不同\n')
+                stream.write('12:00:04 第 4 回合 · 已阻止误点，请手动操作\n')
+            reader.poll()
+            reader.poll()
+            self.assertEqual(reader.summary(), '新增相符回执 1 · 回执不符 1 · 阻止误点 1')
+
     def test_sent_waiting_and_receipts_are_distinct(self):
         for event, label in [
             ('已双击 目标 第 4 格头像，等待回执', '发送记录'),

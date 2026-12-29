@@ -86,6 +86,25 @@ class ReceiptLog:
         self.folder = folder
         self.identity = None
         self.offset = 0
+        self.new = Counter()
+
+    def summary(self):
+        """Count communication evidence separately from clicks, never infer a hit rate."""
+        events = self.new
+        confirmed = sum(events[name] for name in ('选择及执行核实', '仅执行核实', '补位核实',
+                                                  '选人核实', '阵容核实'))
+        different = sum(events[name] for name in ('选择不符', '执行不符', '补位不符', '选人不符', '阵容不符'))
+        issues = []
+        if different:
+            issues.append(f'回执不符 {different}')
+        for name in ('回执缺失', '仅选择相符', '阻止误点', '回合不同步', '未确认', '需手动', '暂停'):
+            if events[name]:
+                issues.append(f'{name} {events[name]}')
+        if not confirmed and not issues:
+            if events['发送记录']:
+                return '只看到新增发送记录，尚无执行回执'
+            return '没有新增操作回执，无法判断游戏是否执行'
+        return ' · '.join([f'新增相符回执 {confirmed}', *issues])
 
     def poll(self):
         path = self.folder / 'sports.log'
@@ -109,6 +128,8 @@ class ReceiptLog:
         if not fresh and not data:
             return None
         events = [classify(s) for s in data.decode('utf-8-sig', errors='replace').splitlines() if s]
+        if not fresh and path.name == 'sports.log':
+            self.new.update(events)
         prefix = '已有记录' if fresh else '监听期间新增'
         counts = '，'.join(f'{name} {count}' for name, count in Counter(events).items())
         last = ' · 末条为' + events[-1] if events else ''
@@ -133,7 +154,7 @@ def watch(seconds, package):
         if remaining <= 0:
             break
         time.sleep(min(.5, remaining))
-    print(f'只读监听结束，共 {seconds} 秒')
+    print(f'只读监听结束，共 {seconds} 秒 · {log.summary()}')
 
 
 def cursor(u):

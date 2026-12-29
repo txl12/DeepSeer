@@ -253,9 +253,12 @@ class Pilot:
         if (not draft and result.get('top') and result['top'][0].get('action_type') == 'pass'):
             self.note(f'fight {self.sync.data} · 模型建议空过，等待结算')
             return
-        plan = plan_for(msg, result, pp_caps=self.pp_caps)
+        reasons = []
+        plan = plan_for(msg, result, pp_caps=self.pp_caps, reasons=reasons)
         if not plan:
-            self.note('跳过 · 快照、合法动作或槽位不完整')
+            stage = '选人' if draft else f'第 {self.sync.data} 回合'
+            reason = reasons[0] if reasons else '快照、合法动作或槽位不完整'
+            self.note(f'{stage} 跳过 · {reason}')
             return
         if plan.key in self.sent:
             return

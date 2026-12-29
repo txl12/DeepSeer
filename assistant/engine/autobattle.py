@@ -3,6 +3,7 @@
 Only scalar IDs, indices and labels cross the inference/input thread boundary.
 This module knows nothing about pixels, windows or log files.
 """
+import re
 from dataclasses import dataclass
 
 DRAFT = ('ban', 'starter', 'lineup')
@@ -105,7 +106,21 @@ def draft_plan(bp, result):
                 ' / '.join(a.get('label', phase) for a in group), roster=roster)
 
 
-def current_valid(live):
+def historical_gap(field, history):
+    """Only a status field on a recorded, already settled turn can be stale."""
+    if not isinstance(field, str):
+        return False
+    match = re.fullmatch(r'turns\[([1-9][0-9]{0,2})\]\.(?:player|enemy)\.(?:stages|statuses)', field)
+    if not match:
+        return False
+    turn = int(match[1])
+    if turn > len(history):
+        return False
+    recorded = history[turn - 1].get('turn')
+    return positive(recorded) and recorded == turn
+
+
+def current_valid(live, history=()):
     # A historical gap stays flagged in later full snapshots. Permit it only
     # with complete current evidence. After a confirmed KO switch the recorder
     # omits two status fields until settlement; do not infer any extra moves.
@@ -113,6 +128,9 @@ def current_valid(live):
     if live.get('partial') and not missing:
         return False
     missing.discard('网络数据缺了一段')
+    # The recorder can keep reporting turns[2].player.stages for the
+    # rest of the match. This never supplies a value for the live pet.
+    missing = {field for field in missing if not historical_gap(field, history)}
     active = live['current']['player']['pet_id']
     replacement = (live['trigger'] == 'switch' and
                    any(x.get('side') == 'player' and x.get('to_pet_id') == active
@@ -222,7 +240,12 @@ def display_round(msg, result):
     return shown
 
 
-def battle_plan(battle, result, *, pp_caps=None):
+def battle_plan(battle, result, *, pp_caps=None, reasons=None):
+    def reject(reason):
+        if reasons is not None:
+            reasons.append(reason)
+        return None
+
     live = battle['_live']
     turn, phase = result.get('record_turn', result['turn']), result['phase']
     if not positive(turn):
@@ -234,13 +257,15 @@ def battle_plan(battle, result, *, pp_caps=None):
             or battle.get('result') or live['round'] != turn
             or len(battle['turns']) + 1 != turn
             or live['trigger'] not in ('battle_begin', 'turn_end', 'decision', 'switch')
-            or 'visible_actions' in live or not current_valid(live)):
-        return None
+            or 'visible_actions' in live):
+        return reject('对局、回合或快照来源不符')
+    if not current_valid(live, battle['turns']):
+        return reject('当前精灵状态不完整或有未识别的缺失字段')
     player = live['current']['player']
     team = team_slots(battle)
     # Distinguish no remaining reserves from an inconsistent roster.
     if team is None:
-        return None
+        return reject('队伍顺序或体力不一致')
     best = result['top'][0]
     kind = best['action_type']
     if kind not in FIELDS or (phase == 'replace' and kind != 'switch'):
@@ -248,29 +273,29 @@ def battle_plan(battle, result, *, pp_caps=None):
     target = best[FIELDS[kind]]
     if not positive(target):
         return None
-    for options in (live['legal_actions'], result['legal']):
+    for source, options in (('游戏', live['legal_actions']), ('模型', result['legal'])):
         if sum(a.get('action_type') == kind and a.get(FIELDS[kind]) == target for a in options) != 1:
-            return None
+            return reject(source + '合法动作中缺少目标或目标重复')
     if kind == 'skill':
         skills = player['skills']
         positions = [i for i, sk in enumerate(skills, 1) if sk['id'] == target]
         if not player['hp'] or len(positions) != 1 or len(skills) != 5:
-            return None
+            return reject('精灵已倒下或技能栏无法唯一定位')
         slot = positions[0]
         pp = skills[slot-1].get('pp')
         if not positive(pp):
             if slot != 5 or type(pp) is not int or pp != 0:
-                return None
+                return reject('技能 PP 耗尽或未知')
             # An intrinsically zero-PP fifth can be legal despite its grey
             # tile. Only Monika's known fifth may fill a missing catalog cap.
             cap = pp_caps.get(target) if pp_caps is not None else None
             if cap is None and (player['pet_id'], target) == (3711, 38319):
                 cap = 0
             if type(cap) is not int or cap != 0:
-                return None
+                return reject('无法确认第五技能允许零 PP')
     elif kind == 'switch':
         if target not in team:
-            return None
+            return reject('换宠目标不在可用后备中')
         slot = team[target]
     else:
         if (not player['hp'] or target not in MEDICINES
@@ -283,7 +308,7 @@ def battle_plan(battle, result, *, pp_caps=None):
                 best.get('label', kind), player['pet_id'], server)
 
 
-def plan_for(msg, result, *, pp_caps=None):
+def plan_for(msg, result, *, pp_caps=None, reasons=None):
     if (result.get('type') != 'advice' or not result.get('top')
             or not positive(result.get('battle_id')) or not positive(result.get('turn'))
             or msg.get('source') == 'screen'):
@@ -293,7 +318,7 @@ def plan_for(msg, result, *, pp_caps=None):
         if phase in DRAFT and msg.get('type') == 'bp_snapshot' and msg['bp'].get('rule_mode') == 'sports':
             return draft_plan(msg['bp'], result)
         if phase in ('fight', 'replace') and msg.get('type') == 'battle_snapshot' and msg['battle'].get('rule_mode') == 'sports':
-            return battle_plan(msg['battle'], result, pp_caps=pp_caps)
+            return battle_plan(msg['battle'], result, pp_caps=pp_caps, reasons=reasons)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return None
     return None

@@ -164,11 +164,17 @@ def cursor(u):
     return p.x, p.y
 
 
+# Both probes are on blank ends of the bottom menu. Never infer support
+# from an acknowledgement alone: the game must also render at the target.
+PROBES = ((730, 851), (1363, 851))
+HIT_TEST, GET_DIALOG_CODE, HOVER = 0x84, 0x87, 0x2A1
+
+
 def hover_test(desk):
-    # Unity may ignore the point in a message. Test only a blank part of
-    # the bottom menu. Compare with the blue bar before drawing any inference.
     bound = desk.target()
-    start = cursor(desk.u)
+    if not bound:
+        raise Halt('A single foreground 1600x900 client is required')
+    hwnd, size = bound
     u = desk.u
     u.ChildWindowFromPointEx.argtypes = [w.HWND, w.POINT, w.UINT]
     u.ChildWindowFromPointEx.restype = w.HWND
@@ -176,44 +182,87 @@ def hover_test(desk):
                                        w.UINT, w.UINT, c.POINTER(c.c_size_t)]
     u.SendMessageTimeoutW.restype = w.LPARAM
 
-    def check():
-        if (not bound or desk.target() != bound or cursor(u) != start
-                or any(desk.down(k) for k in (F9, 1, 2))):
-            raise Halt('Focus changed or manual input detected')
+    def origin():
+        pt = w.POINT()
+        if not u.ClientToScreen(hwnd, c.byref(pt)):
+            raise Halt('No client origin')
+        return pt.x, pt.y
 
-    def plain(im):
-        r, g, b = im.crop((1354, 847, 1396, 870)).getextrema()
+    start, anchor = cursor(u), origin()
+
+    def check():
+        if desk.target() != bound:
+            raise Halt('Game lost focus or window changed')
+        if origin() != anchor:
+            raise Halt('Client position changed')
+        if cursor(u) != start:
+            raise Halt('Physical cursor position changed')
+        if any(desk.down(k) for k in (F9, 1, 2, 16, 17, 18)):
+            raise Halt('F9 or manual input detected')
+
+    def query(message, point):
+        check()
+        reply = c.c_size_t()
+        if not u.SendMessageTimeoutW(hwnd, message, 0, point, 3, 120, c.byref(reply)):
+            raise Halt('No window reply')
+        return reply.value
+
+    def plain(im, xy):
+        x, y = xy
+        r, g, b = im.crop((x-9, y-4, x+30, y+19)).getextrema()
         return r[0] > 35 and r[1] < 100 and g[1] < 122 and b[0] > 126
 
-    for _ in range(2):
+    def lobby():
         im = desk.frame(check)
         menu = ''.join(t for t, _ in desk.view.read(im, (732, 828, 1369, 890)))
-        if not plain(im) or not all(s in menu for s in ('战队', '基地')):
+        if not all(s in menu for s in ('战队', '基地')):
             raise Halt('Lobby menu not verified')
+        return im
+
+    for _ in range(2):
+        baseline = lobby()
+        if not all(plain(baseline, xy) for xy in PROBES):
+            raise Halt('Probe areas obscured')
         time.sleep(.08)
-    hwnd, size = bound
     controls = [u.ChildWindowFromPointEx(hwnd, w.POINT(x, 820), 7) for x in (820, 941, 1050, 1183)]
     print('Child HWNDs for menu tabs:', sum(h not in (None, hwnd) for h in controls))
-    point = WindowInput.point(size, (1363, 851))
-    for mode in ('post', 'send'):
-        frames = []
-        for _ in range(8):
+    for x, y in PROBES:
+        sx, sy = anchor[0] + x, anchor[1] + y
+        pos = (sx & 0xffff) | ((sy & 0xffff) << 16)
+        if u.WindowFromPoint(w.POINT(sx, sy)) != hwnd or query(HIT_TEST, pos) != 1:
+            raise Halt('Probe point is not in the game client')
+    print('Client hit tests: 2/2. Dialog requests arrow keys:', bool(query(GET_DIALOG_CODE, 0) & 1))
+    results = {}
+    for mode in ('post', 'send', 'hover'):
+        lobby()
+        changed = [0, 0]
+        for i in range(12):
+            which = i // 6
+            xy = PROBES[which]
+            point = WindowInput.point(size, xy)
             check()
             if mode == 'post':
                 desk.input.send(hwnd, WindowInput.MOVE, 0, point)
-            elif not u.SendMessageTimeoutW(hwnd, WindowInput.MOVE, 0, point, 3, 120,
-                                           c.byref(c.c_size_t())):
-                raise c.WinError(c.get_last_error())
+            else:
+                query(WindowInput.MOVE, point)
+                if mode == 'hover':
+                    query(HOVER, point)
             time.sleep(.022)
-            frames.append(not plain(desk.frame(check)))
-        print(mode, 'changed frames at target:', sum(frames), '/', len(frames))
-    print('System cursor unchanged:', cursor(u) == start)
+            frame = desk.frame(check)
+            if not plain(frame, xy) and plain(frame, PROBES[1-which]):
+                changed[which] += 1
+        results[mode] = tuple(changed)
+        print(mode, 'target-only changes in 6 frames per side:', *changed)
+    lobby()
+    check()
+    print('Window and system cursor positions unchanged. No button or key messages sent.')
+    return results
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument('--hover', action='store_true', help='Test only WM_MOUSEMOVE on the lobby bar')
+    modes.add_argument('--hover', action='store_true', help='Check two fixed lobby regions without clicking or pressing keys')
     modes.add_argument('--watch', type=int, nargs='?', const=10, metavar='SECONDS',
                        help='Read window status and receipt summaries for 1-300 seconds (default 10)')
     parser.add_argument('--package', type=Path, help='Read .autobattle logs from this package with --watch')

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from autobattle import plan_for, receipt, start_auto
 from controller import Desktop, Pilot, F9, Halt
-from vision import competitive, medicine
+from vision import bar, competitive, medicine
 from autobattle import take_request, display_round
 from vision import practice_banner, ranked_button, visible_round, draft_question
 
@@ -325,6 +325,22 @@ class Layout(unittest.TestCase):
         self.assertIsNone(visible_round([('未识别', (800, 92))]))
         self.assertTrue(draft_question('lineup', '你已经选择5个出战精灵了确定出战吗'))
         self.assertFalse(draft_question('lineup', '是否购买出战药剂'))
+
+    @patch('vision.countdown', return_value=True)
+    def test_depleted_moves_do_not_block_bench_button(self, timer):
+        for available in range(3):
+            samples = {}
+            for i, x in enumerate((315, 573, 831, 1089)):
+                samples[x, 770] = (65, 135, 237) if i < available else (32, 67, 118)
+                samples[x-30, 818] = (50, 109, 170) if i < available else (25, 54, 85)
+            def rgb(x, y):
+                return samples.get((x, y), (0, 0, 0))
+            self.assertEqual(bar(rgb), 'other')
+            for x in (1338, 1346, 1425):
+                samples[x, 819] = samples[x, 837] = (115, 175, 247)
+            self.assertEqual(bar(rgb), 'skills')
+        timer.return_value = False
+        self.assertIsNone(bar(rgb))
 
     def test_medicine_needs_unique_target(self):
         line = ('高级活力药剂', (401, 786))

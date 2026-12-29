@@ -91,7 +91,23 @@ def bar(rgb):
     def blue(x, y):
         r, g, b = rgb(x, y)
         return b > 145 and b - r > 60 and g > r + 18
-    if sum(blue(x, 770) for x in (315, 573, 831, 1089)) >= 3:
+    tiles = (315, 573, 831, 1089)
+    if sum(blue(x, 770) for x in tiles) >= 3:
+        return 'skills'
+
+    # Depleted moves are rendered at half brightness. Recognise the two
+    # bands of each skill tile and require active controls on the right.
+    def skill_tile(x):
+        top, bottom = rgb(x, 770), rgb(x-30, 818)
+        return any(all(abs(a-b) <= 23 for a, b in zip(top + bottom, sample))
+                   for sample in ((32, 67, 118, 25, 54, 85), (65, 135, 237, 50, 109, 170)))
+
+    def enabled(x, y):
+        r, g, b = rgb(x, y)
+        return b > 196 and g > 132 and b > r + 52
+
+    controls = sum(enabled(x, y) for x in (1338, 1346, 1425) for y in (819, 837))
+    if controls >= 4 and sum(skill_tile(x) for x in tiles) >= 3:
         return 'skills'
     # With several defeated reserves only a single portrait might be bright.
     dark = sum(max(rgb(x, 840)) < 125 for x in (55, 274, 493, 712, 931, 1150))

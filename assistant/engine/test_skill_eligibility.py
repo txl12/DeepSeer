@@ -1,0 +1,59 @@
+"""Synthetic skill decisions only. No screen capture or game input."""
+import unittest
+
+from autobattle import plan_for
+from test_autobattle import fight
+
+
+def monika():
+    msg, reply = fight('skill', skill_id=38319)
+    player = msg['battle']['_live']['current']['player']
+    player['pet_id'] = player['bench_hp'][0]['pet_id'] = 3711
+    player['skills'] = [dict(id=k, pp=0) for k in (38317, 38318, 29299, 26359, 38319)]
+    return msg, reply, player
+
+
+class SkillEligibility(unittest.TestCase):
+    def test_monika_fifth_can_be_selected_with_all_tiles_grey(self):
+        msg, reply, _ = monika()
+        for caps in (None, {}, {38319: 0}):
+            with self.subTest(caps=caps):
+                plan = plan_for(msg, reply, pp_caps=caps)
+                self.assertEqual((plan.actor, plan.ids, plan.slots), (3711, (38319,), (5,)))
+
+    def test_monika_needs_two_unambiguous_legal_actions(self):
+        for key in ('legal', 'legal_actions'):
+            for values in ([], [38318], [38319, 38319]):
+                msg, reply, _ = monika()
+                source = reply if key == 'legal' else msg['battle']['_live']
+                source[key] = [dict(action_type='skill', skill_id=k) for k in values]
+                self.assertIsNone(plan_for(msg, reply))
+
+    def test_no_exception_for_different_actor_slot_or_depleted_move(self):
+        msg, reply, player = monika()
+        player['pet_id'] = player['bench_hp'][0]['pet_id'] = 1
+        self.assertIsNone(plan_for(msg, reply))
+        msg, reply, player = monika()
+        skills = player['skills']
+        skills[0], skills[4] = skills[4], skills[0]
+        self.assertIsNone(plan_for(msg, reply))
+        msg, reply, player = monika()
+        reply['top'][0]['skill_id'] = 38318
+        self.assertIsNone(plan_for(msg, reply))
+        player['skills'][1]['pp'] = 1
+        self.assertEqual(plan_for(msg, reply).slots, (2,))
+
+    def test_bad_pp_contradictory_catalog_and_ko_still_fail(self):
+        msg, reply, player = monika()
+        for cap in (1, False, '0'):
+            self.assertIsNone(plan_for(msg, reply, pp_caps={38319: cap}))
+        for pp in (-1, False, '0', None):
+            player['skills'][4]['pp'] = pp
+            self.assertIsNone(plan_for(msg, reply))
+        player['skills'][4]['pp'] = 0
+        player['hp'] = player['bench_hp'][0]['hp'] = 0
+        self.assertIsNone(plan_for(msg, reply))
+
+
+if __name__ == '__main__':
+    unittest.main()

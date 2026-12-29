@@ -258,12 +258,16 @@ def battle_plan(battle, result, *, pp_caps=None):
             return None
         slot = positions[0]
         pp = skills[slot-1].get('pp')
-        # A fifth move with catalog max_pp=0 (e.g. 38319) can be legal at
-        # zero PP. Keep both legal-action checks and reject depleted moves.
-        cap = pp_caps.get(target) if pp_caps is not None else None
-        if not positive(pp) and not (slot == 5 and type(pp) is int and pp == 0
-                                     and type(cap) is int and cap == 0):
-            return None
+        if not positive(pp):
+            if slot != 5 or type(pp) is not int or pp != 0:
+                return None
+            # An intrinsically zero-PP fifth can be legal despite its grey
+            # tile. Only Monika's known fifth may fill a missing catalog cap.
+            cap = pp_caps.get(target) if pp_caps is not None else None
+            if cap is None and (player['pet_id'], target) == (3711, 38319):
+                cap = 0
+            if type(cap) is not int or cap != 0:
+                return None
     elif kind == 'switch':
         if target not in team:
             return None

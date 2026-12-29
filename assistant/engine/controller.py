@@ -24,7 +24,7 @@ class BlockedInput(Halt):
 
 
 class Pilot:
-    def __init__(self, root, queue_match=False, *, desktop=None, threaded=True):
+    def __init__(self, root, queue_match=False, *, desktop=None, threaded=True, pp_caps=None):
         self.root = Path(root) / '.autobattle'
         self.root.mkdir(exist_ok=True)
         self.logfile = self.root / 'sports.log'
@@ -40,6 +40,7 @@ class Pilot:
         self.bound = None
         self.paused = False
         self.queue_match = queue_match
+        self.pp_caps = pp_caps
         self.started = False
         self.session = None
         self.sync = RoundSync()
@@ -186,7 +187,7 @@ class Pilot:
         if (not draft and result.get('top') and result['top'][0].get('action_type') == 'pass'):
             self.note(f'fight {self.sync.data} · 模型建议空过，等待结算')
             return
-        plan = plan_for(msg, result)
+        plan = plan_for(msg, result, pp_caps=self.pp_caps)
         if not plan:
             self.note('跳过 · 快照、合法动作或槽位不完整')
             return

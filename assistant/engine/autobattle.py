@@ -222,7 +222,7 @@ def display_round(msg, result):
     return shown
 
 
-def battle_plan(battle, result):
+def battle_plan(battle, result, *, pp_caps=None):
     live = battle['_live']
     turn, phase = result.get('record_turn', result['turn']), result['phase']
     if not positive(turn):
@@ -254,10 +254,16 @@ def battle_plan(battle, result):
     if kind == 'skill':
         skills = player['skills']
         positions = [i for i, sk in enumerate(skills, 1) if sk['id'] == target]
-        if (not player['hp'] or len(positions) != 1 or len(skills) != 5
-                or not positive(skills[positions[0]-1].get('pp'))):
+        if not player['hp'] or len(positions) != 1 or len(skills) != 5:
             return None
         slot = positions[0]
+        pp = skills[slot-1].get('pp')
+        # A fifth move with catalog max_pp=0 (e.g. 38319) can be legal at
+        # zero PP. Keep both legal-action checks and reject depleted moves.
+        cap = pp_caps.get(target) if pp_caps is not None else None
+        if not positive(pp) and not (slot == 5 and type(pp) is int and pp == 0
+                                     and type(cap) is int and cap == 0):
+            return None
     elif kind == 'switch':
         if target not in team:
             return None
@@ -273,7 +279,7 @@ def battle_plan(battle, result):
                 best.get('label', kind), player['pet_id'], server)
 
 
-def plan_for(msg, result):
+def plan_for(msg, result, *, pp_caps=None):
     if (result.get('type') != 'advice' or not result.get('top')
             or not positive(result.get('battle_id')) or not positive(result.get('turn'))
             or msg.get('source') == 'screen'):
@@ -283,7 +289,7 @@ def plan_for(msg, result):
         if phase in DRAFT and msg.get('type') == 'bp_snapshot' and msg['bp'].get('rule_mode') == 'sports':
             return draft_plan(msg['bp'], result)
         if phase in ('fight', 'replace') and msg.get('type') == 'battle_snapshot' and msg['battle'].get('rule_mode') == 'sports':
-            return battle_plan(msg['battle'], result)
+            return battle_plan(msg['battle'], result, pp_caps=pp_caps)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return None
     return None
@@ -378,7 +384,7 @@ def take_request(path):
     return None
 
 
-def start_auto(args):
+def start_auto(args, *, pp_caps=None):
     """Opt-in only in the live release worker, never in the simulator/forecast."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
@@ -388,4 +394,4 @@ def start_auto(args):
     if not mode:
         return None
     from controller import Pilot
-    return Pilot(root, queue_match=False if mode == 'sports' else mode)
+    return Pilot(root, queue_match=False if mode == 'sports' else mode, pp_caps=pp_caps)

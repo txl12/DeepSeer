@@ -84,6 +84,26 @@ class Plans(unittest.TestCase):
         self.assertEqual([p['turn'] for p in stop['curve']], [1, 2, 3, 6])
         self.assertEqual(display_round(m, dict(type='end', turn=3))['turn'], 5)
 
+    def test_zero_pp_fifth_needs_catalog_zero_and_both_legal_lists(self):
+        m, r = fight('skill', skill_id=38319)
+        live = m['battle']['_live']
+        skills = live['current']['player']['skills']
+        skills[4] = dict(id=38319, pp=0)
+        caps = {38319: 0}
+        self.assertEqual(plan_for(m, r, pp_caps=caps).slots, (5,))
+        for bad in (None, {}, {38319: 5}, {38319: False}):
+            self.assertIsNone(plan_for(m, r, pp_caps=bad))
+        for bad in (None, False, -1, '0'):
+            skills[4]['pp'] = bad
+            self.assertIsNone(plan_for(m, r, pp_caps=caps))
+        skills[4]['pp'] = 0
+        skills[0], skills[4] = skills[4], skills[0]
+        self.assertIsNone(plan_for(m, r, pp_caps=caps))
+        skills[0], skills[4] = skills[4], skills[0]
+        self.assertIsNone(plan_for(m, dict(r, legal=[]), pp_caps=caps))
+        live['legal_actions'] = []
+        self.assertIsNone(plan_for(m, r, pp_caps=caps))
+
     def test_engine_clock_skips_missing_receipts_but_preserves_replacement(self):
         history = [dict(turn=i, server_round=n) for i, n in enumerate(
             (k for k in range(1, 35) if k not in {16, 21, 24}), 1)]

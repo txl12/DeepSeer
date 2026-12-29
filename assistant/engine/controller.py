@@ -224,24 +224,29 @@ def still_valid(desktop, target, event, timeout=MAX_AGE):
             and 0 <= time.perf_counter() - event['at'] <= timeout and latest() == event)
 
 
-def run(desktop, profile, live):
+def run(desktop, profile, live, auto=False):
     seen = set()
     hwnd = previous = session = None
     armed = time.perf_counter()
     held = desktop.down(0x77)
-    print('仅预览' if not live else '切到目标游戏窗口按 F8 启用，F9 停止。只执行启用后收到的新建议。')
+    if auto:
+        print('单局托管待命：赛尔号前台收到新建议时自动启用。F9 取消，F8 重新启用。')
+    else:
+        print('仅预览' if not live else '切到目标游戏窗口按 F8 启用，F9 停止。只执行启用后收到的新建议。')
     while True:
         time.sleep(.03)
         pressed = desktop.down(0x77)
         if desktop.down(0x78) or (hwnd and desktop.window() != (hwnd, profile['window'])):
-            if hwnd:
+            if hwnd or auto:
                 print('已暂停')
+            auto = False
             hwnd = None
         elif live and not hwnd and pressed and not held:
             target, size = desktop.window()
             if profile.get('preset') and target and size[0] == '赛尔号' and size[2:] == [1600, 900]:
                 profile['window'] = size
             if target and size == profile.get('window'):
+                auto = False
                 hwnd, armed = target, time.perf_counter()
                 session = None
                 print('已启用')
@@ -252,7 +257,8 @@ def run(desktop, profile, live):
         if event == previous:
             continue
         previous = event
-        if event.get('end'):
+        if event.get('end') and event['at'] >= armed:
+            auto = False
             hwnd = None
             print('对局结束或数据中断，已停止')
         elif event.get('reason'):
@@ -260,6 +266,14 @@ def run(desktop, profile, live):
         if not event.get('plan') or event['at'] < armed:
             continue
         plan = event['plan']
+        if auto:
+            target, size = desktop.window()
+            if not target or size[0] != '赛尔号' or size[2:] != [1600, 900]:
+                print('跳过：请保持赛尔号在前台，游戏内容区需为 1600×900')
+                continue
+            profile['window'] = size
+            hwnd, auto = target, False
+            print('已自动启用本局，按 F9 停止')
         if plan.get('network_gap'):
             print('网络曾缺段，当前双方状态、队伍与合法动作已核对，建议可能受影响')
         print(plan['token'][1:], plan['label'], plan.get('batch') or plan['keys'], flush=True)
@@ -286,12 +300,15 @@ def run(desktop, profile, live):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--auto-once', action='store_true', help='预设模式在前台新建议到来时自动启用一局')
     parser.add_argument('--start-assistant', action='store_true', help='先准备控制器，再打开同目录助手')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--record', metavar='KEY')
     mode.add_argument('--live', action='store_true')
     mode.add_argument('--seer1600', action='store_true', help='使用赛尔号 1600×900 预设，仍需 F8')
     args = parser.parse_args()
+    if args.auto_once and not args.seer1600:
+        parser.error('--auto-once 仅适用于 --seer1600')
     HOME.mkdir(exist_ok=True)
     desktop = Desktop()
     profile = json.loads(PROFILE.read_text(encoding='utf-8')) if PROFILE.exists() else {'buttons': {}}
@@ -310,7 +327,7 @@ def main():
         if args.start_assistant:
             root = HOME.parent
             subprocess.Popen([str(root / 'app' / 'SeerAssistant.exe')], cwd=root)
-        run(desktop, profile, args.live or args.seer1600)
+        run(desktop, profile, args.live or args.seer1600, args.auto_once)
     finally:
         lock.unlink(missing_ok=True)
         EVENT.unlink(missing_ok=True)

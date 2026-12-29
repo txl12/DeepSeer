@@ -16,7 +16,7 @@ if not errorlevel 1 (
     pause
     exit /b 1
 )
-"runtime\python.exe" -X utf8 -u -c "import sys,runpy;sys.path.insert(0,'engine');runpy.run_module('controller',run_name='__main__')" --seer1600 --start-assistant
+"runtime\python.exe" -X utf8 -u -c "import sys,runpy;sys.path.insert(0,'engine');runpy.run_module('controller',run_name='__main__')" --seer1600 --start-assistant --auto-once
 if errorlevel 1 pause
 exit /b
 :missing

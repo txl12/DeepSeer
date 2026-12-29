@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>DeepSeer · 回合回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f4f2;color:#203635;font:15px/1.6 "Microsoft YaHei UI",system-ui,sans-serif}
+main{width:min(1100px,94%);margin:26px auto}header,.row,nav,.title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin-bottom:26px}header b{font:800 22px system-ui;letter-spacing:-1px}header small{margin-right:auto}
+button{font:inherit;font-weight:600;border:1px solid #d6dfdc;background:white;color:inherit;padding:9px 16px;border-radius:10px;cursor:pointer}
+button:hover{border-color:#00806b;background:#edf8f3}button:disabled{opacity:.42;cursor:default}
+.primary{background:#086454;color:white;border-color:#086454}.primary:hover{background:#0b7867}
+small,footer{font-size:13px;color:#586f69}h1,h2,h3,p{margin:0}h1{font-size:26px}h2{font-size:21px}h3{font-size:16px}
+.title{justify-content:space-between;margin-bottom:14px}#source{font-weight:600;color:#786022;background:#fff3cb;padding:5px 12px;border-radius:7px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:18px}
+section,aside{background:#fff;border:1px solid #dce4e0;border-radius:18px;overflow:hidden}
+.board{color:#fff;background:radial-gradient(ellipse at 64% 5%,#255552,transparent 60%),#122f32;padding:24px 28px 30px}
+.board small{color:#c4dfda}.board .row{justify-content:space-between}
+.teams{display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:20px}
+.team{--hp:#6bd8b1}.team+div{--hp:#ffbb82}.team strong{display:block;font-size:19px;margin:6px 0;overflow-wrap:anywhere}
+.team b{font:600 15px ui-monospace,Consolas,monospace;color:var(--hp)}
+.track{height:10px;background:#ffffff26;margin:12px 0 8px;border-radius:8px;overflow:hidden}
+.track i{display:block;height:100%;border-radius:8px;background:var(--hp);transition:width .3s}
+.detail{padding:23px 28px;min-height:164px}.detail p{margin-top:12px;color:#48625d;overflow-wrap:anywhere}
+.detail .row{justify-content:space-between}#action{overflow-wrap:anywhere}
+[data-state]{color:#436481;background:#e6f0fd;border-radius:6px;padding:3px 8px;font-size:13px;font-weight:600;white-space:nowrap}
+[data-state=ok]{background:#dbf5e9;color:#086454}[data-state=gap],[data-state=skip]{background:#fff0d8;color:#855307}
+[data-state=mismatch]{background:#fee4e0;color:#a2392b}
+nav{border-top:1px solid #e6ebe8;padding:16px 28px 21px}input[type=range]{width:100%;accent-color:#086454;margin:0 0 6px}#index{margin-left:auto;font-variant-numeric:tabular-nums}
+aside>div:first-child{padding:18px 18px 12px;border-bottom:1px solid #e6ebe8;justify-content:space-between}
+#list{height:430px;overflow:auto;padding:7px}#list button{border:1px solid transparent;display:grid;align-items:center;text-align:left;gap:7px;grid-template-columns:38px 1fr auto;width:100%;font-size:14px;padding:12px 8px}
+#list button[aria-current=true]{background:#e7f5ef;border-color:#8dc6b4}#list button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#list b{color:#5b716d;font:600 15px Consolas,monospace}footer{margin:17px 2px}#error{color:#a2392b}
+@media(max-width:820px){.grid{grid-template-columns:1fr}#list{height:260px}.board,.detail,nav{padding:17px}.teams{gap:18px}button{padding:8px 11px}}
+</style>
+<main>
+<header><b>DeepSeer</b><small>本地回放</small><button id="demo">示例对局</button><button class="primary" id="open">打开回放文件</button><input type="file" id="file" accept=".json,.log" hidden></header>
+<div class="title"><h1>回合回放</h1><span id="source"></span></div>
+<p id="error" role="alert"></p>
+<div class="grid">
+<section>
+<div class="board">
+<div class="row"><h2 id="turn"></h2><small id="phase"></small></div>
+<div class="teams">
+<div class="team" id="player"><small>我方</small><strong></strong><div class="track"><i></i></div><b></b></div>
+<div class="team" id="enemy"><small>对方</small><strong></strong><div class="track"><i></i></div><b></b></div>
+</div></div>
+<div class="detail" aria-live="polite"><div class="row"><h2 id="action"></h2><span id="state"></span></div><p id="detail"></p></div>
+<nav><input id="seek" type="range" min="0" value="0" aria-label="回放位置"><button id="prev">上一步</button><button id="play" class="primary">播放</button><button id="next">下一步</button><small id="index"></small></nav>
+</section>
+<aside><div class="row"><h3>行动记录</h3><small id="count"></small></div><div id="list"></div></aside>
+</div>
+<footer><p id="hint"></p><p>用 ← → 逐步查看，空格播放或暂停。可打开 .trace.json 或助手的 sports.log，文件只在本页读取。</p></footer>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const labels={ok:'相符',skip:'已跳过',gap:'缺数据',pending:'待核实',mismatch:'未按建议'};
+const example=[
+ [1,'技能 · 第 4 格','ok','建议使用第 4 格技能。选择和结算动作与建议一致。',680,760],
+ [2,'技能 · 第 2 格','ok','本回合收到了动作回执，但历史记录缺少我方能力等级。',560,635],
+ [3,'技能 · 第 5 格','ok','旧逻辑会把第 2 回合的缺项当成当前缺项。本例中当前状态齐全，双方合法动作都包含目标技能。',413,494],
+ [4,'等待当前状态','skip','当前精灵缺少状态数据，无法确认本回合能否出招，跳过操作。',354,320],
+ [5,'换宠 · 第 3 格','ok','备战精灵体力正常，已核对换宠回执。下一回合显示新上场的精灵。',195,320],
+ [6,'等待回执','gap','本回合缺少记录。血量和执行情况保持未知。',null,null],
+ [7,'技能 · 第 1 格','pending','已给出技能建议，还没有收到对应的结算记录。',440,218]
+].map(([turn,action,status,detail,hp,other])=>({turn,action,status,detail,phase:'fight',
+ player:{name:turn===7?'我方后备 · 03':'我方首发 · 01',hp,max:turn===7?510:680},
+ enemy:{name:'对方首发 · 01',hp:other,max:760}}));
+let rows=[],pos=0,timer=null;
+function team(side,p){
+ const box=$(side),known=Number.isInteger(p?.hp)&&Number.isInteger(p.max)&&p.max>0&&p.hp>=0&&p.hp<=p.max;
+ box.querySelector('strong').textContent=known&&typeof p.name==='string'?p.name.slice(0,48):'状态未知';
+ box.querySelector('i').style.width=(known?100*p.hp/p.max:0)+'%';
+ box.querySelector('b').textContent=known?'HP  '+p.hp+' / '+p.max:'HP  —';
+}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='播放'}
+function select(i){
+ pos=Math.min(rows.length-1,Math.max(i,0));const r=rows[pos];
+ $('turn').textContent='第 '+r.turn+' 回合';$('phase').textContent=r.phase==='replace'?'倒下补位':'对战阶段';
+ $('action').textContent=r.action;$('detail').textContent=r.detail;
+ $('state').textContent=labels[r.status];$('state').dataset.state=r.status;
+ team('player',r.player);team('enemy',r.enemy);
+ $('seek').value=pos;$('index').textContent=(pos+1)+' / '+rows.length;
+ $('prev').disabled=pos===0;$('next').disabled=pos===rows.length-1;
+ const list=$('list');list.querySelector('[aria-current]')?.removeAttribute('aria-current');
+ const current=list.children[pos];current.setAttribute('aria-current','true');
+ if(current.offsetTop-list.offsetTop<list.scrollTop || current.offsetTop-list.offsetTop+current.offsetHeight>list.scrollTop+list.clientHeight)
+   current.scrollIntoView({block:'nearest'});
+ if(pos===rows.length-1)stop();
+}
+function go(i){stop();select(i)}
+function load(data,title,hint){
+ if(!Array.isArray(data)||!data.length||data.length>5000||!data.every(r=>r&&Number.isSafeInteger(r.turn)&&r.turn>0
+  &&typeof r.action==='string'&&typeof r.detail==='string'&&typeof r.status==='string'&&Object.hasOwn(labels,r.status)))throw Error('文件中没有可用的回合记录。');
+ stop();rows=data;$('source').textContent=title;$('hint').textContent=hint;$('error').textContent='';
+ $('seek').max=rows.length-1;$('count').textContent=rows.length+' 条记录';$('list').replaceChildren();
+ rows.forEach((r,i)=>{
+   const button=document.createElement('button'),num=document.createElement('b'),name=document.createElement('span'),badge=document.createElement('span');
+   num.textContent=String(r.turn).padStart(2,'0');name.textContent=r.action;badge.dataset.state=r.status;badge.textContent=labels[r.status];
+   button.title=r.action;button.append(num,name,badge);button.onclick=()=>go(i);$('list').append(button);
+ });select(0);
+}
+function parseLog(text){
+ const events=[];
+ // Keep each explicit receipt as its own event. Never match a click to a later turn by proximity.
+ for(const line of text.split(/\r?\n/)){
+  const s=line.replace(/^\d{2}:\d{2}:\d{2}\s+/,'');
+  const m=s.match(/^(fight|replace) (\d+) (?:· )?(.+?) · (.+)$/);
+  if(m){
+   const detail=m[4], status=/选择及执行一致|执行一致（无选择回执）|补位已上场/.test(detail)?'ok':
+    /缺失/.test(detail)?'gap':/不同|未按建议/.test(detail)?'mismatch':'pending';
+   events.push({turn:+m[2],phase:m[1],action:m[3],status,detail});continue;
+  }
+  const skip=s.match(/^第 (\d+) 回合 跳过 · (.+)$/);
+  if(skip)events.push({turn:+skip[1],action:'跳过操作',status:'skip',detail:skip[2]});
+  const gap=s.match(/^画面第 (\d+) 回合 · 数据第 \d+ 回合/);
+  if(gap)events.push({turn:+gap[1],action:'等待同步',status:'gap',detail:s});
+ }
+ return events;
+}
+$('demo').onclick=()=>load(example,'示例 · 合成数据','示例用于说明如何判断动作和缺失回执。血量与操作均为演示数据。');
+$('open').onclick=()=>{stop();$('file').click()};
+$('file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+  if(file.size>5*1024*1024)throw Error('请选择小于 5 MB 的单份回放或操作日志。');
+  const text=await file.text();
+  if(/\.log$/i.test(file.name))load(parseLog(text),'本地操作日志','按原始顺序显示带回合号的建议和回执，同一回合可有多条记录。跨局后回合号会重新开始。操作日志不包含血量。');
+  else load(JSON.parse(text),'本地对局回放','依据当前代码重新分析历史快照。动作相符不能单独证明当时由助手操作。');
+ }catch(err){$('error').textContent=err instanceof SyntaxError?'无法解析文件，请选择 .trace.json 或 sports.log。':err.message}
+ finally{e.target.value=''}
+};
+$('prev').onclick=()=>go(pos-1);$('next').onclick=()=>go(pos+1);$('seek').oninput=e=>go(+e.target.value);
+$('play').onclick=()=>{if(timer){stop();return}if(pos===rows.length-1)select(0);$('play').textContent='暂停';timer=setInterval(()=>select(pos+1),2400)};
+document.addEventListener('keydown',e=>{
+ if(e.target.matches('input,button')||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.key==='ArrowLeft')go(pos-1);else if(e.key==='ArrowRight')go(pos+1);else if(e.code==='Space'){e.preventDefault();$('play').click()}
+});
+$('demo').click();
+</script>
+</html>

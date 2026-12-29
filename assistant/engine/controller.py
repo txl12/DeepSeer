@@ -18,6 +18,10 @@ class Halt(Exception):
     """A stale snapshot or manual intervention cancelled the pending input."""
 
 
+class BlockedInput(Halt):
+    """The target cannot be addressed reliably by a window message."""
+
+
 class Pilot:
     def __init__(self, root, queue_match=False, *, desktop=None, threaded=True):
         self.root = Path(root) / '.autobattle'
@@ -41,6 +45,7 @@ class Pilot:
         self.next_read = 0
         self.reported_gap = ''
         self.notice_enabled = True
+        self.blocked = ''
         self.desk = desktop if desktop is not None else Desktop()
         self.desk.sample_round = self.sync.sample
         mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
@@ -64,6 +69,7 @@ class Pilot:
 
     def cancel(self):
         self.pending = None
+        self.blocked = ''
 
     def duplicate_group(self, msg):
         # The recorder can repeat the whole 12-pet snapshot while the group
@@ -216,7 +222,7 @@ class Pilot:
 
     def show_gap(self):
         active = self.bound and not self.paused and not self.stop.is_set()
-        gap = self.sync.gap if active else ''
+        gap = (self.sync.gap or self.blocked) if active else ''
         if gap and self.desk.window() != self.bound:
             gap = ''
         if not gap and not self.reported_gap:
@@ -225,8 +231,6 @@ class Pilot:
             self.reported_gap = gap
             if gap:
                 self.note(gap)
-            elif active and not self.sync.gap:
-                self.note(f'数据已更新至第 {self.sync.data} 回合')
         if self.notice_enabled:
             try:
                 self.desk.show_gap(self.bound, gap)
@@ -270,8 +274,13 @@ class Pilot:
                 self.bound = None
             return
         if self.queue_match and not self.started:
-            if self.desk.queue_once(self.guard, self.note, self.queue_match):
+            try:
+                if self.desk.queue_once(self.guard, self.note, self.queue_match):
+                    self.queue_match = False
+            except BlockedInput:
                 self.queue_match = False
+                self.blocked = '无法确认窗口点击位置，已取消自动匹配'
+                self.note(self.blocked)
             return
         job = self.pending
         if not job:
@@ -289,6 +298,11 @@ class Pilot:
                 return
             self.note(f'{plan.phase} {plan.server_round or plan.turn} · {plan.label} · 等待面板')
             self.desk.play(plan, lambda: self.guard(job), lambda: self.claim(job), self.note)
+        except BlockedInput as reason:
+            if job is self.pending:
+                prefix = f'第 {plan.server_round} 回合 · ' if plan.server_round else ''
+                self.blocked = f'{prefix}{reason}，请手动操作'
+                self.note(self.blocked)
         except Halt:
             if job is self.pending and not self.paused:
                 self.note('本回合面板未就绪或已超时')
@@ -403,6 +417,7 @@ class GapNotice:
 
 class Desktop:
     sample_round = None
+    can_swipe = False
 
     def __init__(self):
         u = self.u = c.WinDLL('user32', use_last_error=True)
@@ -452,12 +467,20 @@ class Desktop:
         return image
 
     def press(self, bound, xy, guard, claim=None, swipe=False):
+        # This Unity client consumes button messages at the OS pointer, even
+        # when their LPARAM and a preceding WM_MOUSEMOVE specify another point.
+        # Never send an unverified click or a drag through this path.
         def check():
             guard()
             if self.window() != bound:
                 raise Halt()
             if any(self.down(k) for k in (1, 2, 16, 17, 18)):
-                raise RuntimeError('正在手动操作，已停止发送窗口消息')
+                raise BlockedInput('检测到手动输入')
+            origin, pointer = w.POINT(), w.POINT()
+            if ((swipe and not self.can_swipe) or not self.u.ClientToScreen(bound[0], c.byref(origin))
+                    or not self.u.GetCursorPos(c.byref(pointer))
+                    or (pointer.x - origin.x, pointer.y - origin.y) != xy):
+                raise BlockedInput('窗口坐标未命中，已阻止误点')
         self.input.press(bound, xy, check, claim, swipe)
 
     def tap(self, xy, guard, claim=None, swipe=False):
@@ -627,7 +650,11 @@ class Desktop:
                 guard()
                 self.tap(xy, guard)
             else:
-                self.tap(xy, guard, swipe=True)
+                try:
+                    self.tap(xy, guard, swipe=True)
+                except BlockedInput:
+                    note('纯句柄无法确认上滑，等待复核后重试双击')
+                    continue
             prefix = f'重试 {attempt}/2 · ' if attempt else ''
             note(f'{prefix}已{gesture} {plan.label} 第 {plan.slots[0]} 格头像，等待回执')
         time.sleep(.55)
@@ -696,6 +723,8 @@ class Desktop:
             xy = (SKILLS[plan.slots[0]-1], 794)
             self.tap(xy, guard, claim)
         elif plan.kind == 'item' and panel == 'skills':
+            if not self.can_swipe:
+                raise BlockedInput('纯句柄无法确认药品上滑')
             return self.use_item(plan, guard, claim, note)
         else:
             raise Halt()

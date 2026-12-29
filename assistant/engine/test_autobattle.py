@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autobattle import plan_for, receipt, start_auto
-from controller import Desktop, Pilot, F9, Halt, WindowInput
+from controller import BlockedInput, Desktop, Pilot, F9, Halt, WindowInput
 from vision import bar, competitive, medicine
 from autobattle import take_request, display_round
 from vision import practice_banner, ranked_button, visible_round, draft_question
@@ -214,6 +214,24 @@ class Integration(unittest.TestCase):
         self.assertTrue(self.p.paused)
         self.assertFalse(self.desk.notice)
 
+    def test_unaddressable_click_never_stops_round_monitor_or_requeues(self):
+        self.p.queue_match = 'practice-match'
+        with patch.object(self.desk, 'queue_once', create=True, side_effect=BlockedInput()) as queue:
+            self.p.tick()
+            self.p.tick()
+            queue.assert_called_once()
+        self.assertIn('取消自动匹配', self.desk.notice)
+        with patch.object(self.desk, 'play', side_effect=BlockedInput('窗口坐标未命中')):
+            self.send(*fight())
+        self.assertFalse(self.p.paused)
+        self.assertFalse(self.p.sent)
+        self.assertIn('手动操作', self.desk.notice)
+        self.sample(2)
+        self.sample(2)
+        self.assertIn('画面第 2 回合', self.desk.notice)
+        self.send(dict(type='source_lost'), dict(type='stop'))
+        self.assertFalse(self.desk.notice)
+
     def test_ocr_recovery_requires_two_frames_and_never_replays_by_itself(self):
         self.send(*fight('pass'))
         for value in (11, 11, None, 1):
@@ -301,6 +319,20 @@ class WindowMessages(unittest.TestCase):
         with self.assertRaises(Halt):
             self.device.press(self.bound, (0, 0), check)
         self.assertEqual(self.events, [(123, 0x200, 0, 0)])
+
+    def test_unity_uses_cursor_not_lparam(self, sleep):
+        d = object.__new__(Desktop)
+        d.input = self.device
+        d.window = lambda: self.bound
+        d.down = lambda key: False
+        # Zeroed POINTs mean the physical cursor is at client (0, 0).
+        d.u = SimpleNamespace(ClientToScreen=lambda *args: True, GetCursorPos=lambda p: True)
+        for xy, swipe in [((275, 480), False), ((0, 0), True)]:
+            with self.assertRaises(BlockedInput):
+                d.press(self.bound, xy, lambda: True, lambda: self.fail('claimed'), swipe)
+        self.assertFalse(self.events)
+        d.press(self.bound, (0, 0), lambda: True)
+        self.assertEqual([e[1] for e in self.events], [0x200, 0x201, 0x202])
 
 
 class RetryDesktop(Desktop):
@@ -413,6 +445,22 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(d.taps, [((1500, 736), False), ((360, 762), True), ((360, 762), True)])
         self.assertEqual(d.claims, 1)
 
+    def test_unverified_swipe_skips_drug_panel_and_allows_second_double(self, sleep):
+        d = self.desk
+        first_tap = d.tap
+        def tap(xy, guard, claim=None, swipe=False):
+            if swipe:
+                raise BlockedInput()
+            first_tap(xy, guard, claim)
+        with patch.object(d, 'tap', side_effect=tap), patch('controller.bar', return_value='bench'):
+            self.switch()
+        self.assertEqual(d.claims, 1)
+        self.assertEqual(d.taps, [((732, 773), False)]*4)
+        d.taps.clear()
+        with patch.object(d, 'ready_turn', return_value='skills'), self.assertRaises(BlockedInput):
+            d.play(plan_for(*fight('item', item_id=300018)), lambda: True, d.claim, d.messages.append)
+        self.assertFalse(d.taps)
+
 
 class Layout(unittest.TestCase):
     def test_lobby_requires_both_markers(self):
@@ -460,6 +508,8 @@ class Layout(unittest.TestCase):
     @patch('controller.time.sleep')
     def test_model_slot_to_client_position(self, sleep, panel):
         class Virtual(Desktop):
+            can_swipe = True
+
             def __init__(self):
                 self.taps = []
                 self.view = self

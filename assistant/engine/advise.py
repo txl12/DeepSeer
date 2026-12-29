@@ -1044,6 +1044,67 @@ class Session:
             if not self.after_reply:
                 self.flush()
 REASONS = ('缺己方六只', '配招不全', '没有可确认的动作', '候选没学过', '选人信息不全', '违反竞技限制', '候选不全', '首发或后排没学过', '场上这只没学过，先自己打', '非竞技对局', '引擎与实况不符')
+
+def serve_requests(args, session, own_resistance, look, unavailable, pilot):
+    def ignored(status):
+        # One response per input line. Look.follow normally advances the
+        # C# reply number, but would also forward the stale input for simulation.
+        if look:
+            look.replies += 1
+        print(json.dumps(dict(type='stop', status=status), ensure_ascii=False), flush=True)
+
+    print(json.dumps(dict(type='ready', version=session.rt.version)), flush=True)
+    source = args.replay.open(encoding='utf-8') if args.replay else sys.stdin
+    live_display = args.progress and not args.replay and args.logs.resolve() == Path(__file__).resolve().parents[1] / 'logs'
+    for line in source:
+        received = perf_counter()
+        obj = {}
+        if look and not pilot:
+            look.cancel()
+        try:
+            obj = json.loads(line)
+            if 'battle_id' in obj and 'turns' in obj:
+                obj = dict(type='battle_snapshot', battle=obj)
+            if pilot:
+                # Late frames must not cancel a new draft, reset the model's
+                # session or replace an in-flight forecast for the next game.
+                if pilot.stale(obj):
+                    ignored('已忽略上一局的迟到快照')
+                    continue
+                if look:
+                    look.cancel()
+                pilot.before(obj)
+            if obj.get('type') == 'battle_snapshot':
+                own_resistance.feed(obj)
+                if look:
+                    line = json.dumps(obj, ensure_ascii=False, separators=(',', ':')) + '\n'
+            response = session.process(obj)
+        except (ValueError, TypeError, AttributeError):
+            if pilot:
+                pilot.pause('快照损坏')
+                if look:
+                    look.cancel()
+                ignored('快照损坏，自动操作已暂停')
+                continue
+            response = session.stop('快照损坏', len(session.history) + 1)
+        if response.get('type') == 'advice' and response.get('phase') in ('fight', 'replace') and response.get('top'):
+            reason = look.skip(response, session) if look else unavailable
+            response = {**response, **({'forecast_skip': reason} if reason else {'forecast_seconds': look.limit})}
+        if pilot:
+            pilot.observe(obj, response, received)
+            response = pilot.present(obj, response)
+        elif live_display:
+            response = display_round(obj, response)
+        forecast_response = response
+        if response.get('phase') == 'replace':
+            response = {**response, 'phase': 'fight'}
+        try:
+            print(json.dumps(response, ensure_ascii=False, separators=(',', ':')), flush=True)
+        finally:
+            session.flush()
+        if look:
+            look.follow(line, forecast_response)
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--logs', type=Path, default=Path('logs'))
@@ -1097,47 +1158,11 @@ if __name__ == '__main__':
         if pilot:
             if look:
                 look.push_guard = pilot.forecast_current
-            atexit.register(pilot.close)
     except Exception:
         import traceback
         traceback.print_exc(file=sys.stderr)
-    print(json.dumps(dict(type='ready', version=session.rt.version)), flush=True)
-    source = args.replay.open(encoding='utf-8') if args.replay else sys.stdin
-    live_display = args.progress and not args.replay and args.logs.resolve() == Path(__file__).resolve().parents[1] / 'logs'
-    for line in source:
-        received = perf_counter()
-        obj = {}
-        if look:
-            look.cancel()
-        try:
-            obj = json.loads(line)
-            if 'battle_id' in obj and 'turns' in obj:
-                obj = dict(type='battle_snapshot', battle=obj)
-            if pilot:
-                pilot.before(obj)
-            if obj.get('type') == 'battle_snapshot':
-                own_resistance.feed(obj)
-                if look:
-                    line = json.dumps(obj, ensure_ascii=False, separators=(',', ':')) + '\n'
-            response = session.process(obj)
-        except (ValueError, TypeError, AttributeError):
-            response = session.stop('快照损坏', len(session.history) + 1)
-        if response.get('type') == 'advice' and response.get('phase') in ('fight', 'replace') and response.get('top'):
-            reason = look.skip(response, session) if look else unavailable
-            response = {**response, **({'forecast_skip': reason} if reason else {'forecast_seconds': look.limit})}
+    try:
+        serve_requests(args, session, own_resistance, look, unavailable, pilot)
+    finally:
         if pilot:
-            pilot.observe(obj, response, received)
-            response = pilot.present(obj, response)
-        elif live_display:
-            response = display_round(obj, response)
-        forecast_response = response
-        if response.get('phase') == 'replace':
-            response = {**response, 'phase': 'fight'}
-        try:
-            print(json.dumps(response, ensure_ascii=False, separators=(',', ':')), flush=True)
-        finally:
-            session.flush()
-        if look:
-            look.follow(line, forecast_response)
-    if pilot:
-        pilot.close()
+            pilot.close()

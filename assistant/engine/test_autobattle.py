@@ -128,6 +128,16 @@ class FakeDesktop:
     def __init__(self):
         self.window_id = 1
         self.keys, self.plays = set(), []
+        self.shown = 1
+
+    def frame(self, guard):
+        guard()
+        return self.shown
+
+    def read_turn(self, image, guard):
+        guard()
+        self.sample_round(image)
+        return image
 
     def down(self, key):
         return key in self.keys
@@ -159,6 +169,45 @@ class Integration(unittest.TestCase):
         self.send(*fight('pass'))
         self.assertFalse(self.desk.plays)
         self.assertIn('模型建议空过', self.p.status)
+
+    def sample(self, value):
+        self.desk.shown = value
+        self.p.next_read = 0
+        self.p.tick()
+
+    def test_monitor_silence_hides_stale_advice_and_recovers_from_gap(self):
+        m, r = fight()
+        self.send(m, dict(type='stop'))
+        for value in (9, None, 2):
+            self.sample(value)
+            self.assertFalse(self.p.sync.gap)
+        self.sample(2)
+        self.assertIn('画面第 2 回合', self.p.status)
+        self.send(m, r)
+        reply = self.p.present(m, r)
+        self.assertEqual((reply['type'], reply['turn']), ('stop', 2))
+        self.assertNotIn('top', reply)
+        self.assertEqual(self.desk.plays, [])
+        m['battle']['turns'] = [dict(turn=1, server_round=2)]
+        m['battle']['_live']['round'] = r['turn'] = 2
+        self.send(m, r)
+        self.assertFalse(self.p.sync.gap)
+        self.assertEqual(self.p.present(m, r)['turn'], 3)
+        self.assertEqual(self.desk.plays, ['skill'])
+        self.send(*fight())
+        self.assertEqual(self.p.present(*fight())['type'], 'stop')
+        self.assertEqual(self.desk.plays, ['skill'])
+
+    def test_ocr_recovery_requires_two_frames_and_never_replays_by_itself(self):
+        self.send(*fight('pass'))
+        for value in (11, 11, None, 1):
+            self.sample(value)
+        self.assertTrue(self.p.sync.gap)
+        self.sample(1)
+        self.assertFalse(self.p.sync.gap)
+        self.assertFalse(self.desk.plays)
+        self.send(*fight())
+        self.assertEqual(self.desk.plays, ['skill'])
 
     def test_dedupe_and_end(self):
         self.send(*fight())
@@ -265,11 +314,18 @@ class RetryTests(unittest.TestCase):
         plan = plan_for(m, r)
         self.assertEqual(plan.server_round, 7)
         with patch.object(d, 'wait_panel', return_value=(None, 'skills')), patch.object(
-                d, 'read_turn', side_effect=[6, None, 7, 8]) as read:
+                d, 'read_turn', side_effect=[6, None, 7, 8, 8]) as read:
             self.assertEqual(d.ready_turn(plan, lambda: True, None, d.messages.append), 'skills')
             self.assertEqual(read.call_count, 3)
             self.assertIsNone(d.ready_turn(plan, lambda: True, None, d.messages.append))
         self.assertFalse(d.taps)
+
+    def test_unknown_first_frame_and_single_bad_number_do_not_trigger_or_drop(self, sleep):
+        d = self.desk
+        with patch.object(d, 'wait_panel', return_value=(None, 'bench')), patch.object(
+                d, 'read_turn', side_effect=[None, 12, 1]) as read:
+            self.assertEqual(d.ready_turn(self.plan, lambda: True, None, d.messages.append), 'bench')
+        self.assertEqual(read.call_count, 3)
 
     def test_closed_panel_never_retries(self, sleep):
         with patch('controller.bar', return_value='skills'):
@@ -354,9 +410,9 @@ class Layout(unittest.TestCase):
             self.assertIsNone(medicine(lines, 300018))
         self.assertIsNone(medicine([line], 300750))
 
-    @patch('controller.bar', return_value='bench')
+    @patch('controller.bar', side_effect=['bench', 'bench', 'skills', 'skills', 'skills'])
     @patch('controller.time.sleep')
-    def test_model_slot_to_mouse(self, sleep, panel):
+    def test_model_slot_to_client_position(self, sleep, panel):
         class Virtual(Desktop):
             def __init__(self):
                 self.taps = []
@@ -378,6 +434,9 @@ class Layout(unittest.TestCase):
 
             def read(self, *args):
                 return [('确定禁用吗', (795, 431))]
+
+            def read_turn(self, *args, **kwargs):
+                return 1
 
             def tap(self, xy, guard, claim=None, swipe=False):
                 if claim:

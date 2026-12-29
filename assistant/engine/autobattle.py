@@ -141,6 +141,37 @@ def decision_round(history, turn):
     return turn
 
 
+class RoundSync:
+    """One battle. Only the recorder advances data, only OCR advances the screen."""
+    def __init__(self):
+        self.index = self.data = self.screen = 0
+        self.candidate = None
+
+    def snapshot(self, battle):
+        history = battle.get('turns')
+        turn = (battle.get('_live') or {}).get('round')
+        if not isinstance(history, list) or not positive(turn) or turn != len(history) + 1:
+            return False
+        current = decision_round(history, turn)
+        if turn < self.index or current < self.data:
+            return False
+        self.index, self.data = turn, current
+        return True
+
+    def sample(self, value):
+        # A single misread must neither create a gap nor clear a confirmed gap.
+        # Two consistent readings can correct an earlier erroneous high number.
+        if positive(value) and value == self.candidate:
+            self.screen = value
+        self.candidate = value
+
+    @property
+    def gap(self):
+        if self.data and self.screen > self.data:
+            return f'画面第 {self.screen} 回合 · 数据第 {self.data} 回合，等待同步'
+        return ''
+
+
 def display_round(msg, result):
     """Only translate presentation fields. The model still indexes dense history."""
     if msg.get('type') != 'battle_snapshot' or result.get('type') not in ('advice', 'end'):

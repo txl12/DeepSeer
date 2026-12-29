@@ -1082,7 +1082,7 @@ if __name__ == '__main__':
     own_resistance = Own(args.logs, session.rt.pool.cfg)
     pilot = None
     try:
-        from autobattle import display_round, start_auto
+        from autobattle import start_auto
         pilot = start_auto(args)
         if pilot:
             atexit.register(pilot.close)
@@ -1112,11 +1112,10 @@ if __name__ == '__main__':
         if response.get('type') == 'advice' and response.get('phase') in ('fight', 'replace') and response.get('top'):
             reason = look.skip(response, session) if look else unavailable
             response = {**response, **({'forecast_skip': reason} if reason else {'forecast_seconds': look.limit})}
-        original = response
         if pilot:
-            pilot.observe(obj, original, received)
-        if pilot:
-            response = display_round(obj, original)
+            pilot.observe(obj, response, received)
+            response = pilot.present(obj, response)
+        forecast_response = response
         if response.get('phase') == 'replace':
             response = {**response, 'phase': 'fight'}
         try:
@@ -1124,6 +1123,6 @@ if __name__ == '__main__':
         finally:
             session.flush()
         if look:
-            look.follow(line, display_round(obj, original) if pilot else original)
+            look.follow(line, forecast_response)
     if pilot:
         pilot.close()

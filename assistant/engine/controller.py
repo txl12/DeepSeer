@@ -5,7 +5,7 @@ import time
 import threading
 from pathlib import Path
 
-from autobattle import DRAFT, decision_round, plan_for, receipt
+from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
                     draft_slot, medicine, draft_dialog, draft_question, practice_banner,
@@ -37,8 +37,11 @@ class Pilot:
         self.queue_match = queue_match
         self.started = False
         self.session = None
-        self.last_turn = 0
+        self.sync = RoundSync()
+        self.next_read = 0
+        self.reported_gap = ''
         self.desk = desktop if desktop is not None else Desktop()
+        self.desk.sample_round = self.sync.sample
         mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
         self.note('助手已就绪，使用窗口消息，等待' + mode)
         self.thread = None
@@ -107,6 +110,16 @@ class Pilot:
         except Exception as error:
             self.note('自动操作已跳过 · ' + type(error).__name__)
 
+    def present(self, msg, result):
+        shown = display_round(msg, result)
+        if (msg.get('type') == 'battle_snapshot' and shown.get('type') == 'advice'
+                and self.session == (False, shown.get('battle_id'))):
+            latest = max(self.sync.data, self.sync.screen)
+            if shown.get('turn', 0) < latest:
+                return dict(type='stop', turn=latest, battle_id=shown['battle_id'],
+                            status=self.sync.gap or f'第 {latest} 回合，已忽略旧建议', curve=[])
+        return shown
+
     def _observe(self, msg, result, received):
         if self.stop.is_set():
             return
@@ -141,28 +154,30 @@ class Pilot:
                 self.stop.set()
                 return
         self.session = (draft, bid)
+        if not draft:
+            if not self.sync.snapshot(data):
+                self.note('回合数据倒退或不完整，忽略本次建议')
+                return
+            if self.sync.gap:
+                self.note(self.sync.gap)
+                return
         if self.paused:
             return
         if result.get('type') != 'advice':
             self.note(result.get('status', '等待决策'))
             return
         if (not draft and result.get('top') and result['top'][0].get('action_type') == 'pass'):
-            turn = decision_round(data['turns'], result['turn'])
-            self.note(f'fight {turn} · 模型建议空过，等待结算')
+            self.note(f'fight {self.sync.data} · 模型建议空过，等待结算')
             return
         plan = plan_for(msg, result)
         if not plan:
             self.note('跳过 · 快照、合法动作或槽位不完整')
             return
-        if not draft:
-            if plan.turn < self.last_turn:
-                return
-            self.last_turn = plan.turn
         if plan.key in self.sent:
             return
         self.pending = (plan, received)
 
-    def guard(self, job=None):
+    def check_window(self):
         if self.stop.is_set() or self.paused:
             raise Halt()
         if self.desk.down(F9):
@@ -171,12 +186,36 @@ class Pilot:
         if self.bound != self.desk.window():
             self.pause('游戏失焦或尺寸改变')
             raise Halt()
+
+    def guard(self, job=None):
+        self.check_window()
         if job is None:
             if self.started:
                 raise Halt()
         elif job is not self.pending or time.perf_counter()-job[1] > 20:
             raise Halt()
         return True
+
+    def monitor(self):
+        # The recorder may be silent for a whole turn. Keep checking on the
+        # input thread without writing extra responses into the model protocol.
+        if not self.session or self.session[0] or not self.sync.data:
+            return
+        now = time.perf_counter()
+        if now < self.next_read:
+            return
+        self.next_read = now + .32
+
+        def idle():
+            self.check_window()
+            if self.pending:
+                raise Halt()
+
+        self.desk.read_turn(self.desk.frame(idle), idle)
+        gap = self.sync.gap
+        if gap != self.reported_gap:
+            self.reported_gap = gap
+            self.note(gap or f'数据与画面重新同步，当前第 {self.sync.data} 回合')
 
     def claim(self, job):
         self.guard(job)
@@ -211,10 +250,14 @@ class Pilot:
             return
         job = self.pending
         if not job:
+            self.monitor()
             return
         plan = job[0]
         try:
             self.guard(job)
+            if self.sync.gap:
+                self.note(self.sync.gap)
+                return
             if plan.key in self.sent:
                 return
             self.note(f'{plan.phase} {plan.server_round or plan.turn} · {plan.label} · 等待面板')
@@ -289,6 +332,8 @@ class WindowInput:
 
 
 class Desktop:
+    sample_round = None
+
     def __init__(self):
         u = self.u = c.WinDLL('user32', use_last_error=True)
         u.GetForegroundWindow.restype = w.HWND
@@ -426,8 +471,10 @@ class Desktop:
             shown = visible_round(self.view.read(image, (737, 74, 860, 112), scale))
             guard()
             if shown:
-                return shown
-        return None
+                break
+        if self.sample_round:
+            self.sample_round(shown)
+        return shown
 
     def same_round(self, image, plan, guard, note):
         shown = self.read_turn(image, guard, strict=True)
@@ -440,21 +487,24 @@ class Desktop:
         # The server can settle a turn several seconds before Unity finishes
         # playing the animation. Never throw away the upcoming turn for this.
         deadline = time.perf_counter() + 18
-        waiting = False
+        ahead = None
         while time.perf_counter() < deadline:
             guard()
             image, panel = self.wait_panel(guard, menu, timeout=deadline-time.perf_counter())
             if not plan.server_round:
                 return panel
-            shown = self.read_turn(image, guard, strict=waiting)
-            if shown == plan.server_round or (shown is None and not waiting):
+            shown = self.read_turn(image, guard, strict=True)
+            if shown == plan.server_round:
                 return panel
             if shown and shown > plan.server_round:
-                note(f'画面第 {shown} 回合，已丢弃第 {plan.server_round} 回合旧建议')
-                return None
-            if not waiting:
-                note(f'动画还在第 {shown} 回合，等待第 {plan.server_round} 回合')
-                waiting = True
+                if shown == ahead:
+                    note(f'画面第 {shown} 回合，已丢弃第 {plan.server_round} 回合旧建议')
+                    return None
+                ahead = shown
+            else:
+                ahead = None
+                note(f'动画还在第 {shown} 回合，等待第 {plan.server_round} 回合'
+                     if shown else f'暂未识别回合，等待第 {plan.server_round} 回合')
             time.sleep(.08)
         raise Halt()
 

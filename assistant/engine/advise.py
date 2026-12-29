@@ -1095,6 +1095,8 @@ if __name__ == '__main__':
         from autobattle import start_auto
         pilot = start_auto(args)
         if pilot:
+            if look:
+                look.push_guard = pilot.forecast_current
             atexit.register(pilot.close)
     except Exception:
         import traceback

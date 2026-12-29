@@ -20,7 +20,7 @@ class Halt(Exception):
 
 
 class BlockedInput(Halt):
-    """The target cannot be addressed reliably by a window message."""
+    """The target is obscured, or another input took precedence."""
 
 
 class Pilot:
@@ -47,10 +47,10 @@ class Pilot:
         self.reported_gap = ''
         self.notice_enabled = True
         self.blocked = ''
-        self.desk = desktop if desktop is not None else Desktop()
+        self.desk = desktop if desktop is not None else Desktop(mouse=True)
         self.desk.sample_round = self.sync.sample
         mode = '练习赛匹配' if queue_match == 'practice-match' else '竞技匹配' if queue_match else '手动开局'
-        self.note('助手已就绪，使用窗口消息，等待' + mode)
+        self.note('助手已就绪，使用鼠标点击，等待' + mode)
         self.thread = None
         if threaded:
             self.thread = threading.Thread(target=self.run, daemon=True, name='DeepSeer input')
@@ -385,6 +385,100 @@ class WindowInput:
             self.send(hwnd, self.UP, 0, point)
 
 
+class MouseEvent(c.Structure):
+    # INPUT_MOUSE is the largest member of the Win32 INPUT union.
+    _fields_ = [('dx', w.LONG), ('dy', w.LONG), ('data', w.DWORD),
+                ('flags', w.DWORD), ('time', w.DWORD), ('extra', c.c_size_t)]
+
+
+class MousePacket(c.Structure):
+    _fields_ = [('type', w.DWORD), ('event', MouseEvent)]
+
+
+class MouseInput:
+    """One checked physical gesture. A double click owns just one cursor trip."""
+    def __init__(self, u):
+        self.u = u
+        u.SendInput.argtypes = [w.UINT, c.POINTER(MousePacket), c.c_int]
+        u.SendInput.restype = w.UINT
+        u.SetCursorPos.argtypes = [c.c_int, c.c_int]
+        u.GetCursorPos.argtypes = [c.POINTER(w.POINT)]
+
+    def pointer(self):
+        p = w.POINT()
+        if not self.u.GetCursorPos(c.byref(p)):
+            raise BlockedInput('无法读取光标')
+        return p.x, p.y
+
+    def move(self, point):
+        if not self.u.SetCursorPos(*point):
+            raise BlockedInput('无法定位光标')
+
+    def button(self, pressed):
+        packet = MousePacket(0, MouseEvent(flags=2 if pressed else 4))
+        if self.u.SendInput(1, c.byref(packet), c.sizeof(packet)) != 1:
+            raise OSError('系统拒绝鼠标输入')
+
+    def project(self, bound, xy):
+        hwnd, size = bound
+        WindowInput.point(size, xy)
+        p = w.POINT(*xy)
+        if (not self.u.ClientToScreen(hwnd, c.byref(p))
+                or self.u.WindowFromPoint(p) != hwnd):
+            raise BlockedInput('游戏按钮被遮挡')
+        return p.x, p.y
+
+    def busy(self, held):
+        keys = (2, 4, 16, 17, 18) if held else (1, 2, 4, 16, 17, 18)
+        return any(self.u.GetAsyncKeyState(k) & 0x8000 for k in keys)
+
+    def press(self, bound, xy, guard, claim=None, swipe=False, *, double=False):
+        guard()
+        if self.busy(False):
+            raise BlockedInput('检测到手动输入')
+        original = self.pointer()
+        start = self.project(bound, xy)
+        last = start
+
+        def verify(held=False):
+            guard()
+            if self.busy(held) or self.pointer() != last:
+                raise BlockedInput('用户已接管鼠标')
+            if self.project(bound, xy) != start:
+                raise BlockedInput('游戏位置改变')
+
+        guard()
+        if self.pointer() != original or self.busy(False):
+            raise BlockedInput('检测到手动输入')
+        self.move(start)
+        try:
+            time.sleep(.045)
+            for i in range(2 if double else 1):
+                verify()
+                self.button(True)
+                try:
+                    if claim and not i:
+                        claim()
+                    time.sleep(.075)
+                    if swipe:
+                        x, y = xy
+                        for step in range(1, 21):
+                            verify(held=True)
+                            point = self.project(bound, (x, y - min(320, y-100)*step//20))
+                            self.move(point)
+                            last = point
+                            time.sleep(.018)
+                finally:
+                    self.button(False)
+                if double and not i:
+                    time.sleep(.06)
+            # Give Unity a frame to consume the release before restoring.
+            time.sleep(.045)
+        finally:
+            if last != original and self.pointer() == last and not self.busy(False):
+                self.move(original)
+
+
 class GapNotice:
     """A click-through status line, owned and pumped by the input thread."""
     def __init__(self, u):
@@ -431,8 +525,9 @@ class GapNotice:
 class Desktop:
     sample_round = None
     can_swipe = False
+    mouse = None
 
-    def __init__(self):
+    def __init__(self, *, mouse=False):
         u = self.u = c.WinDLL('user32', use_last_error=True)
         u.GetForegroundWindow.restype = w.HWND
         u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
@@ -441,6 +536,8 @@ class Desktop:
         u.WindowFromPoint.argtypes = [w.POINT]
         u.WindowFromPoint.restype = w.HWND
         self.input = WindowInput(u)
+        self.mouse = MouseInput(u) if mouse else None
+        self.can_swipe = bool(self.mouse)
         u.GetWindowTextW.argtypes = u.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
         u.GetClientRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
         u.ClientToScreen.argtypes = [w.HWND, c.POINTER(w.POINT)]
@@ -490,14 +587,19 @@ class Desktop:
             raise Halt()
         return image
 
-    def press(self, bound, xy, guard, claim=None, swipe=False):
+    def press(self, bound, xy, guard, claim=None, swipe=False, *, double=False):
+        def check_target():
+            guard()
+            if self.target() != bound:
+                raise Halt()
+
+        if self.mouse:
+            return self.mouse.press(bound, xy, check_target, claim, swipe, double=double)
         # This Unity client consumes button messages at the OS pointer, even
         # when their LPARAM and a preceding WM_MOUSEMOVE specify another point.
         # Never send an unverified click or a drag through this path.
         def check():
-            guard()
-            if self.target() != bound:
-                raise Halt()
+            check_target()
             if any(self.down(k) for k in (1, 2, 16, 17, 18)):
                 raise BlockedInput('检测到手动输入')
             origin, pointer = w.POINT(), w.POINT()
@@ -690,7 +792,12 @@ class Desktop:
                 if bar(pixels(self.frame(guard))) != 'bench':
                     return
             guard()
-            if gesture == '双击':
+            if gesture == '双击' and self.mouse:
+                bound = self.target()
+                if not bound:
+                    raise Halt()
+                self.press(bound, xy, guard, claim if attempt == 0 else None, double=True)
+            elif gesture == '双击':
                 self.tap(xy, guard, claim if attempt == 0 else None)
                 time.sleep(.04)
                 guard()
@@ -699,6 +806,8 @@ class Desktop:
                 try:
                     self.tap(xy, guard, swipe=True)
                 except BlockedInput:
+                    if self.mouse:
+                        raise
                     note('纯句柄无法确认上滑，等待复核后重试双击')
                     continue
             prefix = f'重试 {attempt}/2 · ' if attempt else ''

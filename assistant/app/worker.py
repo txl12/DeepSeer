@@ -8,7 +8,7 @@ def active_release():
     if not name or Path(name).name!=name or name in ('.','..'):
         raise RuntimeError('active 不是发布目录名')
     root=base/name
-    meta=json.loads((root/'g4-45.json').read_text())
+    meta=json.loads((root/'g4-45.json').read_text(encoding='utf-8-sig'))
     model=root/meta['file']
     if model.parent!=root or not model.is_file() or not Path(str(model)+'.json').is_file():
         raise RuntimeError('当前发布缺少存档')

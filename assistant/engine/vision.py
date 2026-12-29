@@ -129,6 +129,57 @@ def visible_round(lines):
     return int(match[1]) if match else None
 
 
+# Only whole OCR lines can identify a result or an action. In particular,
+# "继续战斗" and "再来一局" must never be treated as dismissal buttons.
+RESULT_TITLE = re.compile(r'(?:战斗|对战|对局|比赛)?(?:胜利|失败|落败|平局)|(?:战斗|对战|对局|比赛)(?:结果|结算)')
+RESULT_ACTION = re.compile(r'返回(?:竞技)?大厅|(?:点击(?:屏幕|空白处|任意位置|任意处|任意区域|此处)?)?(?:返回|继续)')
+RESULT_RISKS = (
+    '购买', '支付', '付款', '充值', '付费', '消费', '消耗', '花费', '扣除', '钻石', '米币',
+    '点券', '赛尔豆', '金币', '商城', '商店', '兑换', '抽奖', '领取', '礼包',
+    '复活', '恢复', '治疗', '退出', '离开', '放弃', '投降', '逃跑', '认输', '重连', '登录',
+    '确认', '确定', '取消', '是否', '提示', '同意', '接受', '拒绝', '邀请', '超时',
+    '再来', '再战', '再打', '再玩', '重来', '重试', '重赛', '重开', '下一局', '下一场',
+    '继续战斗', '继续对战', '返回战斗', '返回对战',
+    '匹配', '排位', '挑战', '出战', '禁用', '首发', '战斗中', '对战中',
+)
+
+
+def unsafe_result(lines):
+    """Scan the entire frame, including risks split over multiple OCR lines."""
+    raw = unicodedata.normalize('NFKC', ''.join(t for t, _ in lines))
+    text = clean(raw)
+    return (any(ch in raw for ch in '?¥$') or any(term in text for term in RESULT_RISKS)
+            or bool(re.search(r'第[0-9]+回合', text)))
+
+
+def result_return(lines):
+    """Return one text center on a verified result frame, never a fixed fallback."""
+    lines = list(lines)
+    if unsafe_result(lines):
+        return None
+    titles, buttons = [], []
+    for text, xy in lines:
+        label = clean(text)
+        if RESULT_TITLE.fullmatch(label):
+            titles.append((label, xy))
+        elif RESULT_ACTION.fullmatch(label):
+            buttons.append(xy)
+        elif '继续' in label or '返回' in label:
+            return None
+    if not titles or len(buttons) != 1:
+        return None
+    # A neutral heading can accompany a verdict, but competing verdicts
+    # may indicate a history list or multiple panels.
+    outcomes = {s[-2:] for s, _ in titles if not s.endswith(('结果', '结算'))}
+    if len(outcomes) > 1 or any(xy == buttons[0] for _, xy in titles):
+        return None
+    for xy in [buttons[0], *(p for _, p in titles)]:
+        if (not isinstance(xy, tuple) or len(xy) != 2
+                or not all(type(n) is int and 0 <= n < edge for n, edge in zip(xy, SIZE))):
+            return None
+    return buttons[0]
+
+
 def medicine(lines, item_id):
     name = ITEM_NAMES.get(item_id)
     if not name or any(k in text for text, _ in lines for k in ('购买', '支付', '充值', '钻石')):
@@ -155,7 +206,7 @@ class View:
             self.loop.close()
             self.loop = None
 
-    def read(self, image, rect, scale=2, threshold=None):
+    def read(self, image, rect, scale=2, threshold=None, *, preserve_text=False):
         if not self.loop:
             import asyncio
             from winrt.windows.globalization import Language
@@ -181,7 +232,8 @@ class View:
             top = min(b.y for b in boxes)
             width = max(b.x+b.width for b in boxes) - left
             height = max(b.y+b.height for b in boxes) - top
-            lines.append((clean(line.text), (int(x+(left+width/2)/scale), int(y+(top+height/2)/scale))))
+            text = line.text if preserve_text else clean(line.text)
+            lines.append((text, (int(x+(left+width/2)/scale), int(y+(top+height/2)/scale))))
         return lines
 
     async def recognize(self, image):

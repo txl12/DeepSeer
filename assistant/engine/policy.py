@@ -9,7 +9,7 @@ import sys
 import threading
 from pathlib import Path
 from time import perf_counter
-from autobattle import completed_rounds
+from autobattle import completed_rounds, confirmed_short_draft
 import numpy as np
 from model import load_checkpoint
 from draft import Draft
@@ -200,7 +200,7 @@ class Runtime:
         top = [dict(opts[i], confidence=float(probs[i])) for i in (-probs).argsort() if legal[0, i]]
         return dict(top=top[:3], **{} if bp else dict(raw_policy=top), win_prob=(1 + v.item()) / 2, model_ms=elapsed(t), legal=[opts[i] for i in np.flatnonzero(legal[0])])
 
-    def bp(self, data):
+    def bp(self, data, *, source=None):
         six = data.get('rule_mode') == 'six_unconfirmed' and len(data.get('my_bag', [])) == 12 and (len(data.get('opponent_pool', [])) == 12)
         require((data.get('rule_mode', 'sports') == 'sports' or six) and (not data.get('partial')), '选人信息不全')
         full = [data['my_bag'], data['opponent_pool']]
@@ -234,7 +234,7 @@ class Runtime:
             draft.turn = len(bans[1])
             require(draft.turn < 3, '等待首发')
         else:
-            require(all((len(b) == 3 for b in bans)), '缺禁用名单')
+            require(all(len(b) == 3 for b in bans) or confirmed_short_draft(data, source), '缺禁用名单')
             draft.turn = 3
             if phase == 'lineup':
                 chosen = [data['my_starter']] + [k for k in data.get('my_lineup', []) if k != data['my_starter']]

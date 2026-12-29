@@ -53,6 +53,31 @@ def team_slots(battle):
             if p['hp'] > 0 and p['pet_id'] != player['pet_id']}
 
 
+def confirmed_short_draft(data, source):
+    """Evidence for a later sports phase, not a quota or a screen layout."""
+    if (not isinstance(data, dict) or not isinstance(source, dict)
+            or type(source.get('seq')) is not int or source['seq'] <= 0
+            or data.get('phase') not in ('starter', 'lineup')
+            or data.get('rule_mode') != 'sports' or data.get('partial') or data.get('missing')):
+        return False
+    for key, banned_by, size, allowed in (('my_bag', 'opp_bans', 12, (3,)),
+                                          ('opponent_pool', 'my_bans', 6, (1, 2))):
+        rows, bans = data.get(key), data.get(banned_by)
+        if (not isinstance(rows, list) or len(rows) != size or not isinstance(bans, list)
+                or len(bans) not in allowed or not all(type(v) is int and v > 0 for v in bans)):
+            return False
+        if not all(isinstance(row, dict) and
+                   all(type(row.get(k)) is int and row[k] > 0 for k in ('slot', 'pet_id', 'catch_time'))
+                   for row in rows):
+            return False
+        catches = {row['catch_time'] for row in rows}
+        if ({row['slot'] for row in rows} != set(range(1, size + 1)) or len(catches) != size
+                or len({row['pet_id'] for row in rows}) != size or len(set(bans)) != len(bans)
+                or not set(bans) <= catches):
+            return False
+    return True
+
+
 def draft_plan(bp, result):
     phase, turn = result['phase'], result['turn']
     if (bp['phase'] != phase or bp['session_id'] != result['battle_id']

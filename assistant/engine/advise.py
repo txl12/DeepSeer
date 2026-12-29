@@ -677,7 +677,7 @@ class Session:
                 return dict(type='stop', status='等对手禁完')
             if b['phase'] == 'lineup' and len({b['my_starter'], *b.get('my_lineup', [])}) >= 6:
                 return dict(type='stop', status='选好了，等开打')
-            result, self.board, t = rt.bp(b)
+            result, self.board, t = rt.bp(b, source=msg.get('source'))
             if self.board:
                 result['draft_board'] = self.board
             phase = b['phase']

@@ -1,0 +1,210 @@
+"""Small Windows control surface. Uses the worker's process, no control files or ports."""
+import ctypes as c
+from ctypes import wintypes as w
+import sys
+import threading
+
+PLAY, NEXT, PAUSE = 101, 102, 103
+HEADER, LINE1, LINE2, LINE3, STATUS, HELP = range(201, 207)
+
+
+def lines(pilot):
+    """Read-only. No UI calls on the inference or mouse threads."""
+    if pilot.stop.is_set():
+        return ('已停止 · 请重启面板', '', '', '', pilot.status)
+    state = '已暂停' if pilot.paused else (
+        '自动出招' if pilot.auto_play else '仅看建议')
+    if not pilot.paused and pilot.auto_next:
+        state += ' · 自动续局'
+    sync = pilot.sync
+    first, skills, action = pilot.info
+    if sync.data:
+        state += f'   /   第 {sync.data} 回合'
+    if sync.gap:
+        action = '已拦截旧建议'
+    return state, first, skills, action, sync.gap or pilot.status
+
+
+def show(pilot, *, preview=False, timeout_ms=0):
+    """Run a dedicated Windows message loop. A checkbox never sends a game input."""
+    u = c.WinDLL('user32', use_last_error=True)
+    g = c.WinDLL('gdi32', use_last_error=True)
+    k = c.WinDLL('kernel32', use_last_error=True)
+    hwnd, ptr, string, integer = w.HWND, c.c_void_p, w.LPCWSTR, c.c_int
+    result = c.c_ssize_t
+    events = (hwnd, w.UINT, w.WPARAM, w.LPARAM)
+    callback = c.WINFUNCTYPE(result, *events)
+
+    class WindowClass(c.Structure):
+        _fields_ = [('style', w.UINT), ('proc', callback), ('extra', integer),
+                    ('window_extra', integer), ('module', ptr), ('icon', ptr),
+                    ('cursor', ptr), ('background', ptr), ('menu', string), ('name', string)]
+
+    def api(library, name, returns, *args):
+        fn = getattr(library, name)
+        fn.restype, fn.argtypes = returns, list(args)
+        return fn
+
+    def require(value):
+        if not value:
+            raise c.WinError(c.get_last_error())
+        return value
+
+    create = api(u, 'CreateWindowExW', hwnd, w.DWORD, string, string, w.DWORD,
+                 integer, integer, integer, integer, hwnd, ptr, ptr, ptr)
+    default = api(u, 'DefWindowProcW', result, *events)
+    send = api(u, 'SendMessageW', result, *events)
+    destroy = api(u, 'DestroyWindow', w.BOOL, hwnd)
+    enable = api(u, 'EnableWindow', w.BOOL, hwnd, w.BOOL)
+    set_text = api(u, 'SetWindowTextW', w.BOOL, hwnd, string)
+    set_color = api(g, 'SetTextColor', w.DWORD, ptr, w.DWORD)
+    set_bg = api(g, 'SetBkColor', w.DWORD, ptr, w.DWORD)
+    delete = api(g, 'DeleteObject', w.BOOL, ptr)
+    module = api(k, 'GetModuleHandleW', ptr, string)(None)
+    brush = api(g, 'GetStockObject', ptr, integer)(0)  # WHITE_BRUSH
+    make_font = api(g, 'CreateFontW', ptr, *([integer]*5 + [w.DWORD]*8 + [string]))
+    scale = api(u, 'GetDpiForSystem', w.UINT)() / 96 if hasattr(u, 'GetDpiForSystem') else 1
+    px = lambda x: round(x * scale)
+    fonts, controls, previous = [], {}, {}
+    failures = []
+
+    def render():
+        for ident, text in zip((HEADER, LINE1, LINE2, LINE3, STATUS), lines(pilot)):
+            if previous.get(ident) != text:
+                set_text(controls[ident], text)
+                previous[ident] = text
+        stopped = pilot.stop.is_set()
+        for ident, checked in ((PLAY, pilot.auto_play), (NEXT, pilot.auto_next)):
+            checked = int(checked and not stopped)
+            if send(controls[ident], 0xF0, 0, 0) != checked:
+                send(controls[ident], 0xF1, checked, 0)  # BM_SETCHECK
+            enable(controls[ident], not stopped)
+        enable(controls[PAUSE], not stopped and (preview or not pilot.paused))
+
+    @callback
+    def proc(window, message, arg, param):
+        try:
+            if message == 0x21:  # WM_MOUSEACTIVATE: keep the game focused.
+                return 3
+            if message == 0x138:  # WM_CTLCOLORSTATIC
+                color = 0x52680B if param in (controls.get(HEADER), controls.get(LINE3)) else 0x42342A
+                set_color(arg, color)
+                set_bg(arg, 0xFFFFFF)
+                return brush
+            if message == 0x111 and param:  # WM_COMMAND / BN_CLICKED
+                ident = arg & 0xffff
+                if arg >> 16 or controls.get(ident) != param:
+                    return 0
+                if ident == PAUSE:
+                    pilot.pause('面板')
+                elif ident in (PLAY, NEXT):
+                    on = send(param, 0xF0, 0, 0) == 1
+                    pilot.configure(**({'play': on} if ident == PLAY else {'next_game': on}))
+                render()
+                return 0
+            if message == 0x113:  # WM_TIMER
+                if arg == 2:
+                    destroy(window)
+                else:
+                    render()
+                return 0
+            if message == 0x10:  # WM_CLOSE
+                if not preview:
+                    pilot.stop.set()
+                    pilot.cancel()
+                destroy(window)
+                return 0
+            if message == 2:  # WM_DESTROY
+                u.PostQuitMessage(0)
+                return 0
+            return default(window, message, arg, param)
+        except Exception as exc:
+            failures.append(exc)
+            pilot.stop.set()
+            u.PostQuitMessage(1)
+            return 0
+
+    name = 'DeepSeerPanel' + str(threading.get_ident())
+    cursor = api(u, 'LoadCursorW', ptr, ptr, ptr)(None, 32512)
+    wc = WindowClass(0, proc, 0, 0, module, None, cursor, brush, None, name)
+    require(api(u, 'RegisterClassW', w.ATOM, ptr)(c.byref(wc)))
+    window = None
+    try:
+        for size, weight in [(14, 400), (16, 600), (13, 400)]:
+            fonts.append(require(make_font(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0,
+                                           'Microsoft YaHei UI')))
+        # TOOLWINDOW | TOPMOST | NOACTIVATE. Native caption can be dragged.
+        style, ex = 0x80C80000, 0x08000088
+        rect = w.RECT(0, 0, px(372), px(284))
+        require(api(u, 'AdjustWindowRectEx', w.BOOL, ptr, w.DWORD, w.BOOL, w.DWORD)(
+            c.byref(rect), style, False, ex))
+        title = 'DeepSeer   ·   ' + ('离线预览（模拟数据）' if preview else '对战控制')
+        window = require(create(ex, name, title, style, px(12), px(12),
+                                rect.right-rect.left, rect.bottom-rect.top, None, None, module, None))
+
+        def add(ident, x, y, width, height, text='', font=0, button=False):
+            flags = (3 if ident in (PLAY, NEXT) else 0) if button else 0x80  # SS_NOPREFIX
+            item = require(create(0, 'BUTTON' if button else 'STATIC', text, 0x50000000 | flags,
+                                  px(x), px(y), px(width), px(height), window, ident, module, None))
+            controls[ident] = item
+            send(item, 0x30, fonts[font], 1)
+
+        add(HEADER, 14, 10, 345, 25, font=1)
+        add(PLAY, 14, 40, 260, 25, '自动出招（含选人、换宠、用药）', button=True)
+        add(NEXT, 14, 67, 260, 25, '自动下一局（仅练习赛）', button=True)
+        add(PAUSE, 277, 44, 80, 38, '暂停 / 继续' if preview else '暂停 F9', 2, True)
+        add(LINE1, 14, 102, 347, 23)
+        add(LINE2, 14, 129, 347, 42, font=2)
+        add(LINE3, 14, 173, 347, 23)
+        add(STATUS, 14, 201, 345, 42, font=2)
+        add(HELP, 14, 249, 345, 24, '演示开关，不连接游戏，关闭即可退出' if preview
+            else '首局手动开始  ·  F8 恢复  ·  关闭面板停止托管', 2)
+        render()
+        timer = api(u, 'SetTimer', c.c_size_t, hwnd, c.c_size_t, w.UINT, ptr)
+        require(timer(window, 1, 220, None))
+        if timeout_ms:
+            require(timer(window, 2, timeout_ms, None))
+        api(u, 'ShowWindow', w.BOOL, hwnd, integer)(window, 4)
+        msg = w.MSG()
+        while True:
+            code = u.GetMessageW(c.byref(msg), None, 0, 0)
+            if code == -1:
+                raise c.WinError(c.get_last_error())
+            if not code:
+                break
+            u.TranslateMessage(c.byref(msg))
+            u.DispatchMessageW(c.byref(msg))
+        if failures:
+            raise failures[0]
+    finally:
+        if window and api(u, 'IsWindow', w.BOOL, hwnd)(window):
+            destroy(window)
+        for font in fonts:
+            delete(font)
+        api(u, 'UnregisterClassW', w.BOOL, string, ptr)(name, module)
+
+
+class Preview:
+    """Standalone mock. Never imports the controller or binds to a game."""
+    def __init__(self):
+        from types import SimpleNamespace
+        self.stop = threading.Event()
+        self.paused = self.auto_play = self.auto_next = False
+        self.sync = SimpleNamespace(data=3, gap='')
+        self.info = ('我方 星羽 420/650   对方 岩甲 380/700',
+                     '1 风刃 PP8   2 迅击 PP4   3 星芒 PP2\n4 守护 PP5   5 回响 PP0',
+                     '技能3格 星芒  合法动作均唯一')
+        self.status = '离线示例，勾选开关只改变预览状态'
+
+    def configure(self, play=None, next_game=None):
+        if play is not None:
+            self.auto_play = play
+        if next_game is not None:
+            self.auto_next = next_game
+
+    def pause(self, reason):
+        self.paused = not self.paused
+
+
+if __name__ == '__main__' and sys.argv[1:] == ['--preview']:
+    show(Preview(), preview=True)

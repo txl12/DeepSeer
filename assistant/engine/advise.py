@@ -1154,7 +1154,7 @@ if __name__ == '__main__':
     pilot = None
     try:
         from autobattle import start_auto
-        pilot = start_auto(args, pp_caps=hud110.caps)
+        pilot = start_auto(args, pp_caps=hud110.caps, catalog=session.rt)
         if pilot:
             if look:
                 look.push_guard = pilot.forecast_current

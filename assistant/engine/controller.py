@@ -24,7 +24,8 @@ class BlockedInput(Halt):
 
 
 class Pilot:
-    def __init__(self, root, queue_match=False, *, desktop=None, threaded=True, pp_caps=None):
+    def __init__(self, root, queue_match=False, *, desktop=None, threaded=True, pp_caps=None,
+                 pet_names=None, move_names=None):
         self.root = Path(root) / '.autobattle'
         self.root.mkdir(exist_ok=True)
         self.logfile = self.root / 'sports.log'
@@ -39,8 +40,18 @@ class Pilot:
         self.status = ''
         self.bound = None
         self.paused = False
-        self.loop = queue_match == 'practice-loop'
-        self.queue_match = 'practice-match' if self.loop else queue_match
+        self.panel_mode = queue_match == 'panel'
+        self.loop = queue_match == 'practice-loop' or self.panel_mode
+        self.auto_play = not self.panel_mode
+        self.auto_next = queue_match == 'practice-loop'
+        self.queue_match = False if self.panel_mode else 'practice-match' if self.loop else queue_match
+        self.play_after = 0
+        self.next_after = 0
+        self.menu_epoch = 0
+        self.menu_lock = threading.RLock()
+        self.resume_held = False
+        self.pet_names, self.move_names = pet_names or {}, move_names or {}
+        self.info = ('等待选人或战斗数据', '', '')
         self.finished = set()
         self.queued_until = 0
         self.settle_until = 0
@@ -58,11 +69,43 @@ class Pilot:
         self.desk.sample_round = self.sync.sample
         mode = ('连续练习赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
-        self.note('助手已就绪，使用鼠标点击，等待' + mode)
+        self.note('只显示建议，首局请手动开始' if self.panel_mode else '助手已就绪，使用鼠标点击，等待' + mode)
         self.thread = None
         if threaded:
             self.thread = threading.Thread(target=self.run, daemon=True, name='DeepSeer input')
             self.thread.start()
+            if self.panel_mode:
+                threading.Thread(target=self.open_panel, daemon=True, name='DeepSeer controls').start()
+
+    def open_panel(self):
+        try:
+            from control_panel import show
+            show(self)
+        except Exception as exc:
+            self.note('控制面板异常，自动操作停止 · ' + type(exc).__name__)
+        finally:
+            self.close()
+
+    def configure(self, *, play=None, next_game=None):
+        """Only the in-process panel changes these flags. Neither switch resumes F9."""
+        if not self.panel_mode or self.stop.is_set():
+            return
+        if play is not None and self.auto_play != play:
+            self.play_after = time.perf_counter()
+            self.cancel()
+            self.auto_play = bool(play)
+            if not self.paused:
+                self.note('自动出招已开，等待新建议' if play else '自动出招已关')
+        with self.menu_lock:
+            if next_game is not None and self.auto_next != next_game:
+                self.next_after = time.perf_counter()
+                self.auto_next = bool(next_game)
+                self.menu_epoch += 1
+                # Do not forget a matching click that already went out.
+                self.queue_match = False
+                self.settle_until = 0
+                if not self.paused:
+                    self.note('本局结束后仅续练习赛' if next_game else '自动下一局已关')
 
     def note(self, text):
         # stdout is reserved for the JSON protocol used by the C# assistant.
@@ -114,13 +157,17 @@ class Pilot:
             return
         # Revoke menu input before inference, including in-flight OCR.
         if msg.get('type') in ('bp_snapshot', 'battle_snapshot', 'source_lost'):
-            self.queue_match = False
-            self.settle_until = 0
-            self.started = True
+            with self.menu_lock:
+                self.menu_epoch += 1
+                self.queue_match = False
+                self.settle_until = 0
+                self.started = True
         if not self.duplicate_group(msg):
             self.cancel()
 
     def pause(self, reason):
+        if reason == 'F9':
+            self.resume_held = self.desk.down(F8)
         self.paused = True
         if not self.loop:
             self.queue_match = False
@@ -139,6 +186,9 @@ class Pilot:
             if self.stale(msg) or self.duplicate_group(msg):
                 return
             self.cancel()
+            if self.panel_mode and msg.get('type') in ('bp_snapshot', 'battle_snapshot'):
+                from panel_info import describe
+                self.info = describe(msg, result, self.pet_names, self.move_names)
             self._observe(msg, result, received)
         except Exception as error:
             self.pause('自动操作异常 · ' + type(error).__name__)
@@ -163,7 +213,7 @@ class Pilot:
         return (not self.stop.is_set()
                 and reply.get('turn', 0) >= max(self.sync.data, self.sync.screen))
 
-    def finish_match(self, msg, result):
+    def finish_match(self, msg, result, received):
         battle = msg.get('battle') or {}
         bid = battle.get('battle_id')
         outcome = battle.get('result')
@@ -205,6 +255,11 @@ class Pilot:
         self.next_read = 0
         self.winner = outcome['winner']
         self.settled_pages.clear()
+        self.info = ('本局已结束', '', '')
+        if not self.auto_next or received < self.next_after:
+            self.settle_until = 0
+            self.note('本局已结束，等待手动开局' if not self.paused else '暂停 · 本局已结束')
+            return
         if self.paused:
             self.note(f'暂停 · 练习赛第 {len(self.finished)} 局已结算，保持暂停，按 F8 恢复')
         else:
@@ -224,7 +279,8 @@ class Pilot:
                         self.confirmed.add(key)
                         self.note(f'{plan.phase} {plan.server_round or plan.turn} {plan.label} · {verdict}')
         if kind == 'source_lost' or result.get('type') == 'end' or (msg.get('battle') or {}).get('result'):
-            self.finish_match(msg, result)
+            with self.menu_lock:
+                self.finish_match(msg, result, received)
             return
         if kind not in ('bp_snapshot', 'battle_snapshot'):
             return
@@ -247,13 +303,14 @@ class Pilot:
                 self.note('缺少局号，连续练习已停止')
             return
         if self.loop and self.session is None:
-            if not self.queued_until or received > self.queued_until:
+            manual = self.panel_mode and not self.queued_until
+            if not manual and (not self.queued_until or received > self.queued_until):
                 self.stop.set()
                 self.note('未核实本次练习赛匹配，连续练习已停止')
                 return
             self.queued_until = 0
             if not self.paused:
-                self.note(f'已收到练习赛第 {len(self.finished) + 1} 局数据')
+                self.note('已收到手动开局数据' if manual else f'已收到练习赛第 {len(self.finished) + 1} 局数据')
         if self.session is not None:
             was_draft, old_id = self.session
             if bid != old_id or (draft and not was_draft):
@@ -272,7 +329,7 @@ class Pilot:
             if self.sync.gap:
                 self.note(self.sync.gap)
                 return
-        if self.paused:
+        if self.paused or not self.auto_play or received < self.play_after:
             return
         if result.get('type') != 'advice':
             self.note(result.get('status', '等待决策'))
@@ -304,9 +361,10 @@ class Pilot:
     def guard(self, job=None):
         self.check_window()
         if job is None:
-            if self.started or not self.queue_match:
+            if self.started or not self.queue_match or (self.panel_mode and not self.auto_next):
                 raise Halt()
-        elif job is not self.pending or self.sync.gap or time.perf_counter()-job[1] > 20:
+        elif (not self.auto_play or job is not self.pending or self.sync.gap
+              or job[1] < self.play_after or time.perf_counter()-job[1] > 20):
             raise Halt()
         return True
 
@@ -348,23 +406,27 @@ class Pilot:
                 self.note('无法显示回合提示，仍在核对画面')
 
     def claim(self, job):
-        self.guard(job)
+        # Called after DOWN. A switch can cancel subsequent clicks but cannot
+        # undo this one. Record it even if the pending job was just revoked.
         plan = job[0]
-        if plan.key in self.sent:
+        if plan.battle in self.finished or plan.key in self.sent:
             raise Halt()
         self.sent[plan.key] = plan
 
     def claim_queue(self):
-        self.guard()
+        # DOWN was sent. Record it even if the user disabled requeue during
+        # the mouse release. All pre-DOWN checks run in the gesture guard.
         self.queued_until = time.perf_counter() + 150
         self.queue_match = False
 
     def settle(self):
         deadline = self.settle_until
+        epoch = self.menu_epoch
 
         def verify():
             self.check_window()
-            if self.started or self.settle_until != deadline:
+            if (self.started or self.settle_until != deadline
+                    or self.menu_epoch != epoch or not self.auto_next):
                 raise Halt()
             if time.perf_counter() >= deadline:
                 self.pause('未能确认结算或练习赛大厅，检查画面后按 F8 重试')
@@ -373,9 +435,10 @@ class Pilot:
         verify()
         try:
             if self.desk.settle_once(verify, self.note, self.winner, self.settled_pages):
-                verify()
-                self.settle_until = 0
-                self.queue_match = 'practice-match'
+                with self.menu_lock:
+                    verify()
+                    self.settle_until = 0
+                    self.queue_match = 'practice-match'
                 self.note('已返回练习赛大厅，重新核对匹配按钮')
         except BlockedInput as reason:
             self.pause(str(reason) or '结算画面被遮挡')
@@ -393,7 +456,10 @@ class Pilot:
             self.pause('F9')
             return
         if self.paused:
-            if self.desk.down(F8):
+            resume = self.desk.down(F8)
+            if not resume:
+                self.resume_held = False
+            elif not self.resume_held:
                 current = self.desk.target()
                 if current:
                     if (self.started or self.loop) and self.bound and current != self.bound:
@@ -401,9 +467,11 @@ class Pilot:
                         return
                     self.paused = False
                     self.bound = current
+                    if self.panel_mode:
+                        self.play_after = time.perf_counter()
                     if self.settle_until:
                         self.settle_until = time.perf_counter() + 45
-                    self.note('已恢复连续练习' if self.loop else '已恢复，等待下一条建议')
+                    self.note('已恢复连续练习' if self.auto_next else '已恢复，等待下一条建议')
             return
         if not self.bound:
             self.bound = self.desk.target()
@@ -426,7 +494,13 @@ class Pilot:
         if self.queue_match and not self.started:
             try:
                 if self.loop:
-                    self.desk.queue_once(self.guard, self.note, 'practice-match', claim=self.claim_queue)
+                    epoch = self.menu_epoch
+
+                    def check_menu():
+                        self.guard()
+                        if self.menu_epoch != epoch or not self.auto_next:
+                            raise Halt()
+                    self.desk.queue_once(check_menu, self.note, 'practice-match', claim=self.claim_queue)
                 elif self.desk.queue_once(self.guard, self.note, self.queue_match):
                     self.queue_match = False
             except BlockedInput as reason:

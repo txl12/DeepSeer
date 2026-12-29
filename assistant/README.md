@@ -1,6 +1,8 @@
 # 小窗与模型专用代码
 
-本分支提供 [Windows 单局助手和只读窗口监听](AUTO_BATTLE.md)。`Watch-Window.cmd` 可独立查看窗口状态和新增回执。单局模式会移动系统鼠标，按 F9 暂停。使用 `AutoBattle-1600.cmd watch` 可手动开局，直接双击 `AutoBattle-1600.cmd` 会尝试匹配练习赛。
+本分支提供 [Windows 对战助手、连续练习赛和只读窗口监听](AUTO_BATTLE.md)。双击 `AutoBattle-1600.cmd` 只尝试一次练习赛匹配，`AutoBattle-1600.cmd watch` 可手动开局。只有双击 `Practice-Loop.cmd` 或运行 `AutoBattle-1600.cmd loop` 才会连续匹配练习赛。自动操作会短暂占用系统鼠标，按 **F9** 或切走游戏可暂停，回到原窗口后按 **F8** 恢复。`Watch-Window.cmd` 可独立查看窗口状态和新增回执。
+
+助手按实况与模型的合法动作判断技能能否使用。圣光莫妮卡的第五技能即使显示灰色、PP 为 0，也可在通过校验后使用。普通技能 PP 耗尽时仍会跳过。详见[连续练习赛的暂停条件和操作核验](AUTO_BATTLE.md#连续练习赛)。
 
 这里对应 **DeepSeer V1.5-巴鲁斯-3304-thinking-preview-rev2**。预览版的新版小窗包含在 Windows 压缩包中。这里不含小窗和录制器的 C# 源码，也没有完整构建环境或可直接运行的入口。原版伊优与巴鲁斯的源码见 [balusi-v1.5.0](https://github.com/twangrbag/DeepSeer/tree/balusi-v1.5.0/assistant)。
 

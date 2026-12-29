@@ -5,7 +5,7 @@ import time
 import threading
 from pathlib import Path
 
-from autobattle import DRAFT, plan_for, receipt
+from autobattle import DRAFT, decision_round, plan_for, receipt
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
                     draft_slot, medicine, draft_dialog, draft_question, practice_banner,
@@ -145,6 +145,10 @@ class Pilot:
             return
         if result.get('type') != 'advice':
             self.note(result.get('status', '等待决策'))
+            return
+        if (not draft and result.get('top') and result['top'][0].get('action_type') == 'pass'):
+            turn = decision_round(data['turns'], result['turn'])
+            self.note(f'fight {turn} · 模型建议空过，等待结算')
             return
         plan = plan_for(msg, result)
         if not plan:

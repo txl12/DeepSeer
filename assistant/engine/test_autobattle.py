@@ -155,6 +155,11 @@ class Integration(unittest.TestCase):
         self.p.observe(*pair, time.perf_counter() - age)
         self.p.tick()
 
+    def test_explicit_pass_has_no_input(self):
+        self.send(*fight('pass'))
+        self.assertFalse(self.desk.plays)
+        self.assertIn('模型建议空过', self.p.status)
+
     def test_dedupe_and_end(self):
         self.send(*fight())
         self.send(*fight())

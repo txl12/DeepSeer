@@ -12,6 +12,45 @@ PROFILE = HOME / 'buttons.json'
 MAX_AGE = 4.0
 
 
+def seer_buttons():
+    """Client coordinates for the 1600 x 900 NewSeer layout only."""
+    buttons = {}
+    for phase, left in [('ban', 955), ('starter', 163), ('lineup', 163)]:
+        for i in range(12):
+            xy = [left + 159 * (i % 4), 320 + 185 * (i // 4)]
+            buttons[f'{phase}:{i+1}'] = [dict(xy=xy, panel='draft')]
+    for i, x in enumerate((384, 642, 900, 1158, 132), 1):
+        buttons[f'slot:{i}'] = [dict(xy=[x, 794], panel='skills')]
+    for i in range(6):
+        pick = dict(xy=[130 + 219 * i, 788], panel='bench')
+        buttons[f'replace-bench:{i+1}'] = [pick]
+        buttons[f'fight-bench:{i+1}'] = [dict(xy=[1380, 818], panel='skills'), pick]
+    return buttons
+
+
+def panel_matches(panel, rgb):
+    # Require several independent landmarks. Animations, overlays and disabled
+    # battle menus should not receive a click while the HUD is transitioning.
+    def blue(x, y):
+        r, g, b = rgb(x, y)
+        return b > 155 and b - r > 65 and g > r + 25
+
+    if panel == 'draft':
+        def frame(x, y):
+            r, g, b = rgb(x, y)
+            return b > 140 and b - r > 55 and b > g
+        return all(sum(any(frame(x, y) for y in range(411, 416))
+                       for x in row) >= 2 for row in ((130, 300, 460, 620), (924, 1080, 1250, 1400)))
+    skill_bar = sum(blue(x, 770) for x in (315, 573, 831, 1089)) >= 3
+    if panel == 'skills':
+        return skill_bar
+    if panel == 'bench':
+        return (not skill_bar and sum(max(rgb(x, 840)) < 115
+                for x in (55, 274, 493, 712, 931, 1150)) >= 5
+                and sum(max(rgb(x, 770)) > 120 for x in (66, 285, 504, 723, 942, 1161)) >= 3)
+    return False
+
+
 class Desktop:
     def __init__(self):
         u = self.u = c.WinDLL('user32', use_last_error=True)
@@ -68,6 +107,13 @@ class Desktop:
             self.u.ReleaseDC(None, dc)
 
     def click(self, hwnd, size, step, valid):
+        if 'panel' in step:
+            def rgb(x, y):
+                return self.color(self.point(hwnd, size, [x, y])[1])
+            while not panel_matches(step['panel'], rgb):
+                if not valid():
+                    raise RuntimeError('未识别到目标面板或建议已失效')
+                time.sleep(.06)
         _, p = self.point(hwnd, size, step['xy'])
         if step.get('guard'):
             xy, expected = step['guard']
@@ -129,7 +175,12 @@ def execute(event, profile, desktop, hwnd, seen, valid):
     token = tuple(plan['token'])
     if token in seen:
         return
-    steps = next((profile['buttons'][k] for k in plan['keys'] if k in profile['buttons']), None)
+    buttons = profile['buttons']
+    if plan.get('batch'):
+        steps = [s for k in plan['batch'] for s in buttons[k]] if all(
+            k in buttons for k in plan['batch']) else None
+    else:
+        steps = next((buttons[k] for k in plan['keys'] if k in buttons), None)
     if not steps:
         raise RuntimeError('未录制该动作')
     seen.add(token)  # Even a partially executed sequence must never restart.
@@ -170,7 +221,9 @@ def run(desktop, profile, live):
             hwnd = None
         elif live and not hwnd and pressed and not held:
             target, size = desktop.window()
-            if target and size == profile['window']:
+            if profile.get('preset') and target and size[0] == '赛尔号' and size[2:] == [1600, 900]:
+                profile['window'] = size
+            if target and size == profile.get('window'):
                 hwnd, armed = target, time.perf_counter()
                 session = None
                 print('已启用')
@@ -191,7 +244,7 @@ def run(desktop, profile, live):
         plan = event['plan']
         if plan.get('network_gap'):
             print('网络曾缺段，当前双方状态、队伍与合法动作已核对，建议可能受影响')
-        print(plan['token'][1:], plan['label'], plan['keys'], flush=True)
+        print(plan['token'][1:], plan['label'], plan.get('batch') or plan['keys'], flush=True)
         if not hwnd:
             continue
         bid, phase, _ = plan['token']
@@ -217,12 +270,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--record', metavar='KEY')
     mode.add_argument('--live', action='store_true')
+    mode.add_argument('--seer1600', action='store_true', help='使用赛尔号 1600×900 预设，仍需 F8')
     args = parser.parse_args()
     HOME.mkdir(exist_ok=True)
     desktop = Desktop()
     profile = json.loads(PROFILE.read_text(encoding='utf-8')) if PROFILE.exists() else {'buttons': {}}
     if args.record:
         return record(desktop, profile, args.record)
+    if args.seer1600:
+        profile = dict(preset=True, buttons=seer_buttons())
     if args.live and not profile['buttons']:
         parser.error('请先用 --record 录制动作')
     lock = HOME / 'listening'
@@ -231,7 +287,7 @@ def main():
     except FileExistsError:
         parser.error('已有控制器，若上次异常退出请先确认已关闭并删除 .autobattle/listening')
     try:
-        run(desktop, profile, args.live)
+        run(desktop, profile, args.live or args.seer1600)
     finally:
         lock.unlink(missing_ok=True)
         EVENT.unlink(missing_ok=True)

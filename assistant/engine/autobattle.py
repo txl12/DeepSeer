@@ -63,6 +63,7 @@ def decision(msg, result):
         return None
     keys = []
     gap = False
+    batch = []
     if phase in ('ban', 'starter', 'lineup'):
         bp = msg['bp']
         if (msg['type'] != 'bp_snapshot' or bp['session_id'] != bid or bp.get('partial')
@@ -75,6 +76,25 @@ def decision(msg, result):
         if type(slot) is not int or slot < 0:
             return None
         keys.append(f'{phase}:{slot}')
+        # The client submits the whole group, not a snapshot per mouse click.
+        if phase in ('ban', 'lineup'):
+            if phase == 'ban':
+                chosen = set(bp.get('my_bans', []))
+                options, count = result['top'], 3 - len(chosen)
+            else:
+                chosen = {bp.get('my_starter'), *bp.get('my_lineup', [])}
+                options, count = result.get('selection', []), 6 - len(chosen)
+            remaining = [p for p in options if p['catch_time'] not in chosen][:count]
+            if count > 1 and len(remaining) == count:
+                for option in remaining:
+                    matches = [p for p in result['grid'] if not p['banned']
+                               and p['catch_time'] == option['catch_time'] and p['pet_id'] == option['pet_id']]
+                    if (len(matches) != 1 or not any(a['action_type'] == phase and
+                            a['catch_time'] == option['catch_time'] for a in result['legal'])):
+                        return None
+                    batch.append(f"{phase}:{matches[0]['slot']}")
+                if batch[0] != keys[0] or len(set(batch)) != count:
+                    return None
     elif phase in ('fight', 'replace'):
         battle = msg['battle']
         live = battle['_live']
@@ -110,6 +130,8 @@ def decision(msg, result):
     plan = dict(token=[bid, phase, turn], keys=keys, label=best.get('label', kind))
     if gap:
         plan['network_gap'] = True
+    if batch:
+        plan['batch'] = batch
     return plan
 
 

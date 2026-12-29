@@ -20,6 +20,20 @@ def fight(kind='skill', phase='fight', **fields):
 
 
 class AdviceTests(unittest.TestCase):
+    def test_group_selection(self):
+        rows = [dict(pet_id=i, catch_time=i+100, slot=i, banned=False) for i in range(1, 7)]
+        for phase, count in [('ban', 3), ('lineup', 5)]:
+            choices = [dict(p, action_type=phase) for p in rows]
+            bp = dict(phase=phase, session_id=11, my_starter=106)
+            msg = dict(type='bp_snapshot', bp=bp)
+            result = dict(type='advice', battle_id=11, phase=phase, turn=1,
+                          grid=rows, legal=choices[:5], top=choices[:3],
+                          selection=[choices[5], *choices[:5]])
+            plan = bridge.decision(msg, result)
+            self.assertEqual(plan['batch'], [f'{phase}:{i+1}' for i in range(count)])
+            result['legal'] = choices[:1]
+            self.assertIsNone(bridge.decision(msg, result))
+
     def test_network_gap_requires_current_evidence(self):
         msg, result = fight('switch', to_pet_id=8)
         battle = msg['battle']
@@ -97,6 +111,21 @@ class AdviceTests(unittest.TestCase):
 
 
 class ClickTests(unittest.TestCase):
+    def test_preset_layout(self):
+        buttons = controller.seer_buttons()
+        self.assertEqual(len(buttons), 53)
+        self.assertLess(buttons['slot:5'][0]['xy'][0], buttons['slot:1'][0]['xy'][0])
+        self.assertEqual(buttons['fight-bench:5'][1], buttons['replace-bench:5'][0])
+        for steps in buttons.values():
+            for step in steps:
+                x, y = step['xy']
+                self.assertTrue(0 < x < 1600 and 0 < y < 900)
+                self.assertFalse(controller.panel_matches(step['panel'], lambda x,y: (0, 0, 0)))
+        def rgb(x, y):
+            return (60, 140, 214) if y == 770 else (20, 30, 50)
+        self.assertTrue(controller.panel_matches('skills', rgb))
+        self.assertFalse(controller.panel_matches('bench', rgb))
+
     def test_session_boundary(self):
         draft, battle = (10, 'draft', 1), (10, 'battle', 2)
         self.assertTrue(controller.same_session(None, draft))

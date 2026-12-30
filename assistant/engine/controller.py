@@ -22,6 +22,10 @@ class Halt(Exception):
     """A stale snapshot or manual intervention cancelled the pending input."""
 
 
+class DraftNotice(Halt):
+    """A draft notice obscures the board; return to the independent observer."""
+
+
 class BlockedInput(Halt):
     """The target is obscured, or another input took precedence."""
 
@@ -109,6 +113,14 @@ class Pilot:
         self.pp_caps = pp_caps
         self.started = False
         self.session = None
+        self.practice_bid = None
+        self.timeout_context = None
+        self.timeout_sent = set()
+        self.timeout_acknowledged = set()
+        self.timeout_poll = 0
+        self.timeout_phase = -1
+        self.timeout_seq = 0
+        self.timeout_waiting = False
         self.sync = RoundSync()
         self.next_read = 0
         self.reported_gap = ''
@@ -215,6 +227,7 @@ class Pilot:
                 self.queue_match = False
                 self.settle_until = 0
                 self.started = True
+                self.timeout_context = None  # revoke before any inference
         if not self.duplicate_group(msg):
             self.cancel()
 
@@ -300,7 +313,10 @@ class Pilot:
     def observe(self, msg, result, received):
         # Synchronous, small and fail-closed. No Windows calls on the model thread.
         try:
-            if self.stale(msg) or self.duplicate_group(msg):
+            if self.stale(msg):
+                return
+            if self.duplicate_group(msg):
+                self.capture_draft_timeout(msg)
                 return
             self.cancel()
             if self.panel_mode and msg.get('type') in ('bp_snapshot', 'battle_snapshot'):
@@ -362,6 +378,13 @@ class Pilot:
             return
         self.finished.add(bid)
         self.session = None
+        self.practice_bid = None
+        self.timeout_context = None
+        self.timeout_sent.clear()
+        self.timeout_acknowledged.clear()
+        self.timeout_phase = -1
+        self.timeout_seq = 0
+        self.timeout_waiting = False
         self.started = False
         self.queue_match = False
         self.queued_until = 0
@@ -438,6 +461,11 @@ class Pilot:
                 self.stop.set()
                 self.note('未核实本次练习赛匹配，连续练习已停止')
                 return
+            # Automatic entry is certified by our own practice queue claim.
+            # Explicit manual-practice mode is the user's practice-only opt-in,
+            # not inferred from the ambiguous sports field of a generic panel.
+            if not manual or (self.practice_panel and self.manual_first):
+                self.practice_bid = bid
             self.queued_until = 0
             if not self.paused:
                 self.note('已收到手动开局数据' if manual else f'已收到练习赛第 {len(self.finished) + 1} 局数据')
@@ -452,6 +480,7 @@ class Pilot:
                 self.stop.set()
                 return
         self.session = (draft, bid)
+        self.capture_draft_timeout(msg)
         if not draft:
             if not self.sync.snapshot(data):
                 self.note('回合数据倒退或不完整，忽略本次建议')
@@ -479,6 +508,67 @@ class Pilot:
         if plan.key in self.sent:
             return
         self.pending = (plan, received, bool(self.sync.gap) and not draft)
+
+    def capture_draft_timeout(self, msg):
+        # An informational notice is independent of a model choice. The
+        # recorder must still establish the phase and session, but a missing
+        # roster is not an invitation to select anything behind the modal.
+        bp = msg.get('bp') or {}
+        source = msg.get('source')
+        bid = bp.get('session_id')
+        phase = bp.get('phase')
+        self.timeout_context = None
+        if (msg.get('type') != 'bp_snapshot' or phase not in DRAFT
+                or bp.get('rule_mode') != 'sports' or not bid
+                or self.practice_bid != bid or self.session != (True, bid)):
+            return
+        stage = DRAFT.index(phase)
+        seq = source.get('seq') if isinstance(source, dict) else None
+        if stage < self.timeout_phase or (type(seq) is int and seq < self.timeout_seq):
+            return  # delayed earlier phases cannot reopen the notice scope
+        self.timeout_phase = stage
+        if type(seq) is not int or seq <= 0:
+            return
+        self.timeout_seq = seq
+        if phase == 'starter':
+            self.timeout_context = (bid, seq)
+            self.timeout_poll = 0
+
+    def poll_draft_timeout(self):
+        context = self.timeout_context
+        if not context or not self.auto_play:
+            return False
+        if time.perf_counter() < self.timeout_poll and (not self.pending or self.timeout_waiting):
+            return self.timeout_waiting
+        self.timeout_poll = time.perf_counter() + ROUND_POLL
+        bid = context[0]
+
+        def verify():
+            self.check_window()
+            if (not self.auto_play or self.timeout_context is not context
+                    or self.session != (True, bid) or self.practice_bid != bid):
+                raise Halt()
+
+        def claim():
+            if bid in self.timeout_sent:
+                raise Halt()
+            self.timeout_sent.add(bid)
+
+        def acknowledge():
+            verify()
+            self.timeout_acknowledged.add(bid)
+
+        try:
+            self.timeout_waiting = self.desk.draft_timeout_once(
+                verify, self.note, bid in self.timeout_sent,
+                bid in self.timeout_acknowledged, claim, acknowledge)
+        except MouseBusy as reason:
+            self.defer_mouse(reason)
+            self.timeout_waiting = True
+        except BlockedInput as reason:
+            self.pause(str(reason) or '选人超时提示被遮挡')
+            self.timeout_waiting = True
+        return self.timeout_waiting
 
     def check_window(self):
         if self.stop.is_set() or self.paused:
@@ -658,6 +748,8 @@ class Pilot:
                 self.blocked = '无法确认窗口点击位置，已取消自动匹配'
                 self.note(self.blocked)
             return
+        if self.timeout_context and self.poll_draft_timeout():
+            return
         job = self.pending
         if not job:
             self.monitor()
@@ -686,6 +778,13 @@ class Pilot:
                 return
             self.note(f'{plan.phase} {plan.server_round or plan.turn} · {plan.label} · 等待面板')
             self.desk.play(plan, lambda: self.guard(job), lambda: self.claim(job), self.note)
+        except DraftNotice:
+            # Do not click through a newly opened modal. The authorized
+            # starter-notice observer runs on the next tick.
+            retry_job = (self.timeout_context is not None and job is self.pending
+                         and plan.key not in self.sent)
+            if not retry_job:
+                self.note('选人提示尚未核实，请手动确认')
         except MouseBusy as reason:
             self.defer_mouse(reason)
             # Do not re-date or re-send a claimed action. Only a still-current
@@ -1148,11 +1247,61 @@ class Desktop:
             time.sleep(.055)
         raise Halt()
 
+    def draft_timeout_once(self, guard, note, sent, acknowledged, claim, acknowledge):
+        # Only the exact user-observed, single-button notice is actionable.
+        # Keep sending and post-action visual evidence as distinct operations.
+        from vision import timeout_draft_dialog, timeout_draft_geometry
+        previous = None
+        for _ in range(2):
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if timeout_draft_geometry(rgb):
+                xy = timeout_draft_dialog(self.view, image, rgb, 'starter')
+                guard()
+                if xy is None:
+                    note('选人超时提示正文未核实，等待手动确认')
+                    return True
+                if sent:
+                    note('选人超时提示已发送一次，仍待实际页面通过')
+                    return True
+                state = 'notice', xy
+            elif sent and not acknowledged:
+                # The absence of the dialog alone is not success; black or
+                # ambiguous animation frames cannot certify the starter board.
+                header = self.view.read(image, (670, 90, 930, 239))
+                if (not draft_board(rgb) or draft_dialog(rgb)
+                        or '首发' not in ''.join(t for t, _ in header)):
+                    return True
+                state = 'board', None
+            else:
+                return previous is not None
+            if previous is not None:
+                if state[0] != previous[0]:
+                    return True
+                if state[0] == 'notice':
+                    if not same_button(state[1], previous[1]):
+                        return True
+                    self.tap(state[1], guard, claim)
+                    note('已发送一次禁用超时通知确认，等待真实首发棋盘')
+                    return True
+                acknowledge()
+                note('禁用超时通知已通过双帧首发棋盘核实')
+                return False
+            previous = state
+            time.sleep(.18)
+        return True
+
     def draft(self, plan, guard, claim, note):
         expected = {'ban': '禁止', 'starter': '首发', 'lineup': '出战'}[plan.phase]
+        if plan.phase == 'starter':
+            from vision import timeout_draft_geometry
 
         def ready(image):
-            if draft_board(pixels(image)):
+            rgb = pixels(image)
+            if plan.phase == 'starter':
+                if timeout_draft_geometry(rgb):
+                    raise DraftNotice()
+            if draft_board(rgb):
                 return True
             header = self.view.read(image, (670, 90, 930, 239))
             return expected in ''.join(t for t, _ in header)
@@ -1161,6 +1310,10 @@ class Desktop:
         # Allow the phase transition to finish before selecting a group.
         time.sleep(.24)
         for i, slot in enumerate(plan.slots):
+            if plan.phase == 'starter':
+                # The only starter slot has not been claimed yet.
+                if timeout_draft_geometry(pixels(self.frame(guard))):
+                    raise DraftNotice()
             xy = draft_slot(plan.phase, slot)
             self.tap(xy, guard, claim if i == 0 else None)
             note(f'{plan.phase} 已点击第 {slot} 格')

@@ -1,4 +1,4 @@
-"""Practice-only loop. All clicks, OCR, windows and snapshots are simulated."""
+"""Practice and opt-in ranked loops. Clicks, OCR, windows and snapshots are simulated."""
 import tempfile
 import time
 import unittest
@@ -107,6 +107,39 @@ class PracticeLoop(unittest.TestCase):
             self.assertEqual(self.p.status, '本局结束，托管停止')
             self.assertLessEqual(len(self.d.queues), 1)
             self.d.settle.assert_not_called()
+
+    def test_explicit_ranked_loop_binds_its_queue_and_pauses_on_f9(self):
+        self.boot('ranked-loop')
+        for bid in (7, 8):
+            self.p.tick()
+            self.p.tick()
+            self.assertEqual(self.d.queues, ['ranked-loop'] * (bid - 6))
+            self.send(*pair(bid, draft))
+            self.assertIsNone(self.p.practice_bid)
+            self.p.tick()
+            self.send(*pair(bid))
+            self.p.tick()
+            self.send(*pair(bid, winner='enemy'))
+            self.assertTrue(self.p.settled_pages.ranked)
+            self.p.tick()
+        self.d.keys.add(F9)
+        self.p.tick()
+        self.d.keys.clear()
+        self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.assertEqual(self.d.plays, ['ban', 'skill'] * 2)
+        self.assertEqual(self.d.queues, ['ranked-loop'] * 2)
+
+    def test_no_takeover_without_own_queue_even_after_blocked_single_practice(self):
+        for mode in ('practice-match', 'ranked-loop'):
+            self.boot(mode)
+            self.d.queue_once = Mock(side_effect=BlockedInput('匹配模式不符'))
+            self.p.tick()
+            self.assertIn('匹配模式不符', self.p.status)
+            self.send(*pair())
+            self.p.tick()
+            self.assertTrue(self.p.stop.is_set())
+            self.assertFalse(self.p.pending or self.d.plays)
 
     def test_unsafe_or_unrelated_end(self):
         m, r = pair(winner='player')
@@ -234,6 +267,28 @@ class Screens(unittest.TestCase):
             context = patch('controller.' + name, return_value=False)
             setattr(self, name.split('.')[-1], context.start())
             self.addCleanup(context.stop)
+
+    def test_ranked_rechecks_both_frames_before_matching_and_after_settlement(self):
+        self.competitive.return_value = self.ranked_button.return_value = True
+        self.d.view.read.return_value = [('开始', (1395, 620)), ('匹配', (1395, 670))]
+        claim = Mock()
+        def queue():
+            return self.d.queue_once(Mock(), Mock(), 'ranked-loop', claim=claim)
+        def settle():
+            return self.d.settle_once(Mock(), Mock(), 'player', SettlementProgress(ranked=True))
+        for step in (queue, settle):
+            self.practice_banner.side_effect = [False, True]
+            with self.assertRaises(BlockedInput):
+                step()
+            self.practice_banner.side_effect = None
+            self.d.view.read.side_effect = [self.d.view.read.return_value, [('购买', (1395, 620))]]
+            self.assertFalse(step())
+            self.d.view.read.side_effect = None
+            self.d.tap.assert_not_called()
+        self.assertTrue(settle())
+        self.assertTrue(queue())
+        claim.assert_called_once()
+        self.d.tap.assert_called_once()
 
     def test_settle_two_distinct_pages_once_each(self):
         sent = SettlementProgress()

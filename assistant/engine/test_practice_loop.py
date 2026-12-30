@@ -233,6 +233,24 @@ class PracticeLoop(unittest.TestCase):
         self.p.tick()
         self.assertEqual(self.d.queues, ['practice-match'] * 2)
 
+    def test_calibration_hold_cancels_before_binding_and_before_down(self):
+        self.boot('practice-two')
+        hold = self.p.root / 'hold-match'
+        hold.touch()
+        self.p.tick()
+        self.assertIsNone(self.p.bound)
+        self.assertFalse(self.d.queues)
+        hold.unlink()
+        original = self.d.queue_once
+        def interrupted(*args, **kwargs):
+            hold.touch()
+            return original(*args, **kwargs)
+        self.d.queue_once = interrupted
+        with self.assertRaises(Halt):
+            self.p.tick()
+        self.assertEqual(self.p.queue_claims, 0)
+        self.assertFalse(self.d.queues)
+
     def test_completed_games_also_cap_bounded_mode(self):
         self.boot('practice-two')
         self.p.finished.update([7, 8])

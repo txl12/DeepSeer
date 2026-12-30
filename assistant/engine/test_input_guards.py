@@ -64,6 +64,70 @@ class WindowVisibility(unittest.TestCase):
         self.u.SendInput.assert_not_called()
         self.claim.assert_not_called()
 
+    def set_size(self, width, height):
+        def rect(hwnd, ptr):
+            ptr._obj.right, ptr._obj.bottom = width, height
+            return True
+        self.u.GetClientRect.side_effect = rect
+
+    def test_capture_uses_bound_client_before_normalizing(self):
+        self.set_size(1280, 720)
+        image = self.d.view.crop.return_value
+        image.size = (1280, 720)
+        with patch('controller.client_scale.normalize_frame') as normalize:
+            self.assertIs(self.d.frame(lambda: None), normalize.return_value)
+            normalize.assert_called_once_with(image)
+            self.d.view.crop.assert_called_once_with(0, 0, (1280, 720))
+            image.size = (1600, 900)
+            with self.assertRaises(Halt):
+                self.d.frame(lambda: None)
+            self.assertEqual(normalize.call_count, 1)
+        self.assert_no_input()
+
+    def test_scaled_window_still_rejects_cover_focus_loss_and_stale_binding(self):
+        self.set_size(1280, 720)
+        current = self.d.target()
+        self.assertTrue(current)
+        with self.assertRaises(Halt):
+            self.d.press(self.bound, (1398, 645), lambda: None, self.claim)
+        self.d.cover_probe = Mock(return_value=True)
+        with self.assertRaises(Halt):
+            self.d.frame(lambda: None)
+        with self.assertRaises(Halt):
+            self.d.press(current, (1398, 645), lambda: None, self.claim)
+        self.d.cover_probe.return_value = False
+        for size in [(1281, 720), (1280, 719), (1280, 800)]:
+            self.set_size(*size)
+            self.assertIsNone(self.d.target())
+        self.set_size(1280, 720)
+        self.u.GetForegroundWindow.return_value = 22
+        with self.assertRaises(Halt):
+            self.d.press(current, (1398, 645), lambda: None, self.claim)
+        self.assert_no_input()
+
+    def test_scaled_projection_checks_actual_screen_owner_and_clip(self):
+        self.set_size(1280, 720)
+        def translate(hwnd, ptr):
+            ptr._obj.x += 249
+            ptr._obj.y += 50
+            return True
+        def clip(ptr):
+            ptr._obj.right, ptr._obj.bottom = 1920, 1080
+            return True
+        self.u.ClientToScreen.side_effect = translate
+        self.u.GetClipCursor.side_effect = clip
+        self.u.WindowFromPoint.return_value = 11
+        bound = self.d.target()
+        self.assertEqual(self.d.mouse.project(bound, (1398, 645)), (1367, 566))
+        self.u.WindowFromPoint.return_value = 22
+        with self.assertRaises(BlockedInput):
+            self.d.mouse.project(bound, (1398, 645))
+        self.u.WindowFromPoint.return_value = 11
+        self.u.GetClipCursor.side_effect = lambda ptr: True
+        with self.assertRaises(BlockedInput):
+            self.d.mouse.project(bound, (1398, 645))
+        self.assert_no_input()
+
     def test_minimized_or_hidden_even_if_foreground_handle_lingers(self):
         for iconic, visible, reason in ((True, True, '游戏已最小化'),
                                         (False, False, '游戏窗口已隐藏或关闭')):

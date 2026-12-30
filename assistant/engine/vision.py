@@ -611,8 +611,9 @@ class View:
         self.grab = ImageGrab.grab
         self.loop = None
 
-    def crop(self, x, y):
-        return self.grab((x, y, x+SIZE[0], y+SIZE[1]), all_screens=True)
+    def crop(self, x, y, dimensions=SIZE):
+        width, height = dimensions
+        return self.grab((x, y, x+width, y+height), all_screens=True)
 
     def close(self):
         if self.loop:

@@ -10,6 +10,7 @@ from action_reload import Halt, DraftNotice, BlockedInput, MouseBusy, ReloadGate
 # A staged input generation has its own imports. The inference process keeps
 # the original modules, session, input thread and C# protocol bindings.
 if __package__:
+    from . import client_scale
     from .control_panel import dock_if_covering
     from .occlusion import fold_draft_panel, occluded
     from .autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
@@ -21,6 +22,7 @@ if __package__:
                         practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
     from . import vision
 else:
+    import client_scale
     from control_panel import dock_if_covering
     from occlusion import fold_draft_panel, occluded
     from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
@@ -736,6 +738,8 @@ class Pilot:
         if self.lobby_only:
             raise Halt()
         if job is None:
+            if (self.root / 'hold-match').exists():
+                raise Halt()
             if self.queue_blocked():
                 raise Halt()
             if self.started or not self.queue_match or (self.panel_mode and not self.auto_next):
@@ -986,6 +990,9 @@ class Pilot:
                         elif now - self.focus_since >= FOCUS_STABLE:
                             self.resume(current)
                 return
+        if self.queue_match and not self.started and (self.root / 'hold-match').exists():
+            self.note('正在检查游戏尺寸，暂不匹配')
+            return
         if not self.bound:
             self.bound = self.desk.target()
             if not self.bound:
@@ -1254,6 +1261,10 @@ class MouseInput:
 
     def project(self, bound, xy):
         hwnd, size = bound
+        try:
+            xy = client_scale.physical_point(tuple(size[-2:]), xy)
+        except ValueError as exc:
+            raise BlockedInput('无效的游戏尺寸或目标坐标') from exc
         WindowInput.point(size, xy)
         p = w.POINT(*xy)
         if (not self.u.ClientToScreen(hwnd, c.byref(p))
@@ -1444,7 +1455,8 @@ class Desktop:
 
     def target(self):
         hwnd, size = self.window()
-        if size != ['赛尔号', 'UnityWndClass', *SIZE]:
+        if (not size or size[:2] != ['赛尔号', 'UnityWndClass']
+                or not client_scale.supported(tuple(size[-2:]))):
             return None
         find = self.u.FindWindowExW
         if (find(None, None, size[1], size[0]) != hwnd
@@ -1472,15 +1484,19 @@ class Desktop:
         if not bound or not self.u.ClientToScreen(bound[0], c.byref(point)):
             raise Halt()
         self.require_clear(bound)
-        image = self.view.crop(point.x, point.y)
+        dimensions = tuple(bound[1][-2:])
+        image = self.view.crop(point.x, point.y, dimensions)
         guard()
         after = w.POINT()
-        if (self.target() != bound or image.size != SIZE
+        if (self.target() != bound or image.size != dimensions
                 or not self.u.ClientToScreen(bound[0], c.byref(after))
                 or (point.x, point.y) != (after.x, after.y)):
             raise Halt()
         self.require_clear(bound)
-        return image
+        try:
+            return client_scale.normalize_frame(image)
+        except ValueError as exc:
+            raise BlockedInput('无法核实游戏画面边界，停止操作') from exc
 
     def mouse_idle_sample(self):
         if not self.mouse or self.mouse.busy(False):
@@ -1498,6 +1514,8 @@ class Desktop:
             return self.mouse.press(bound, xy, check_target, claim, swipe, double=double,
                                     restore_guard=lambda: self.target() == bound and
                                     not (self.cover_probe and self.cover_probe(bound)))
+        if tuple(bound[1][-2:]) != SIZE:
+            raise BlockedInput('缩放窗口不使用句柄消息')
         # This Unity client consumes button messages at the OS pointer, even
         # when their LPARAM and a preceding WM_MOUSEMOVE specify another point.
         # Never send an unverified click or a drag through this path.

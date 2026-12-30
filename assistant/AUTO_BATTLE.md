@@ -44,7 +44,13 @@ Windows 的 [IsIconic](https://learn.microsoft.com/zh-cn/windows/win32/api/winus
 
 只读监听可以单独运行。它检查游戏窗口句柄、前后台、客户区尺寸和系统响应标记，分别汇总历史日志及监听期间新增的操作和回执。不启动游戏、助手或匹配，不发送输入。窗口可响应不能证明游戏收到了某个操作。
 
-建议先启动助手，等小窗就绪再登录游戏。已进入竞技池后才重启助手可能错过己方 12 只精灵的名单，届时需手动选人。请让“赛尔号”Unity 客户端保持前台，游戏内容区为 1600×900。按 **F9** 明确暂停。切走游戏会暂停输入，练习赛面板在原窗口重新获得焦点后可能自动恢复。回到原游戏窗口后按住 **F8** 片刻恢复，对局中等待下一条新建议。单局模式在本局结束、断线或切换对局后停止。
+建议先启动助手，等小窗就绪再登录游戏。已进入竞技池后才重启助手可能错过己方 12 只精灵的名单，届时需手动选人。请让“赛尔号”Unity 客户端保持前台。按 **F9** 明确暂停。切走游戏会暂停输入，练习赛面板在原窗口重新获得焦点后可能自动恢复。回到原游戏窗口后按住 **F8** 片刻恢复，对局中等待下一条新建议。单局模式在本局结束、断线或切换对局后停止。
+
+### 游戏窗口尺寸
+
+在大厅中、启动托管前调整客户区。支持 1280×720、1360×765、1440×810、1536×864、1600×900。助手把截图等比还原到 1600×900 识别，并将每个鼠标落点映射回实际客户区。小窗口有整条黑边时丢弃该帧。只读窗口消息悬停测试仍要求 1600×900。
+
+从部署目录运行 `runtime\python.exe -I -B engine\game_topmost.py status` 查看 PID 和 HWND，再运行 `runtime\python.exe -I -B engine\game_size.py 1280 --pid <PID> --hwnd <HWND>`。将宽度改成 1600 即可恢复原尺寸。该命令不激活窗口，不改位置或置顶状态。
 
 ## 一次授权与出招重载
 
@@ -123,7 +129,7 @@ foreach ($file in 'engine/policy.py','engine/reviewer.py','app/worker.py') {
 }
 python -m pip install --no-user --only-binary=:all: --python-version 3.12 --target (Join-Path $package '.vision312') -r assistant\requirements-vision.txt
 if ($LASTEXITCODE -ne 0) { throw '识别组件未装好' }
-foreach ($name in 'advise','autobattle','action_reload','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse') {
+foreach ($name in 'advise','autobattle','action_reload','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse','client_scale','game_size','game_topmost','occlusion') {
     Copy-Item -LiteralPath "assistant\engine\$name.py" -Destination (Join-Path $package 'engine')
 }
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
@@ -133,7 +139,7 @@ Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd
 
 - `Control-Panel.cmd`：同以前，默认两个开关都关闭，首局手动开始。
 - `Practice-Panel.cmd`：明确选择练习赛专用测试，两开关默认打开，仅通过核实练习赛大厅触发匹配；未收到本次匹配回执的对局不会接管。
-- 游戏窗口失焦或尺寸变化：立刻撤销未发送动作，保留原窗口和已发送回执；原 HWND、标题、类名、1600×900 恢复且稳定 250ms 后自动恢复，只使用恢复后收到的新建议，不重放旧点击。
+- 游戏失焦或尺寸变化时，助手立刻撤销未发送动作并保留已发送回执。原 HWND、标题、类名和绑定时的客户区尺寸恢复且稳定 250ms 后，助手只使用新建议。
 - 用户按 F9 或在面板手动暂停、异常暂停：保持暂停，只有原窗口中的新的 F8 才恢复。错误窗口不接管，用户仍可随时关闭自动出招或自动下一局。
 - 回归：166 项测试通过（新增 7 项焦点/练习面板测试）；真实练习赛输入/结算仍需运行验证。
 

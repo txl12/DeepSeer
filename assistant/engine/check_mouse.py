@@ -9,6 +9,7 @@ import re
 import time
 
 from controller import Desktop, F9, Halt, WindowInput
+from client_scale import supported
 from vision import SIZE
 
 
@@ -36,7 +37,7 @@ class WindowProbe:
         state = '前台' if u.GetForegroundWindow() == hwnd else '后台'
         if u.IsIconic(hwnd):
             state = '已最小化'
-        match = '尺寸匹配' if size == SIZE else '尺寸不匹配'
+        match = '尺寸匹配' if supported(size) else '尺寸不匹配'
         health = '系统标记无响应' if u.IsHungAppWindow(hwnd) else '系统未标记无响应'
         return f'句柄 0x{hwnd:X} · {state} · 客户区 {size[0]}×{size[1]} · {match} · {health}'
 
@@ -172,7 +173,7 @@ HIT_TEST, GET_DIALOG_CODE, HOVER = 0x84, 0x87, 0x2A1
 
 def hover_test(desk):
     bound = desk.target()
-    if not bound:
+    if not bound or tuple(bound[1][-2:]) != SIZE:
         raise Halt('A single foreground 1600x900 client is required')
     hwnd, size = bound
     u = desk.u

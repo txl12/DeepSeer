@@ -19,15 +19,19 @@ TAB_X = (123,342,561)
 SLOTS = tuple((round(62 + i*105.7), 806) for i in range(12))
 RECOMMENDED = {300018:'PP',300749:'HP',300750:'PP',300751:'HP',300861:'HP'}
 CACHE_VERSION = 1
+MAX_ICON_ERROR = 40
+MIN_ICON_MARGIN = 18
 
 
 def medicine_tab(rgb):
     """The active-tab blue gradient across a wide, uniform button."""
     rows = [(688,(30,93,178)),(701,(32,94,181)),(719,(27,125,201)),(725,(33,143,208))]
     hits=[]
+    def matches(pixel,want):
+        return len(pixel)>=3 and all(abs(v-e)<=14 for v,e in zip(pixel,want))
     try:
         for name,cx in zip(CATEGORIES,TAB_X):
-            if all(sum(all(abs(v-e)<=14 for v,e in zip(rgb(cx+dx,y),want))
+            if all(sum(matches(rgb(cx+dx,y),want)
                        for dx in (-95,-75,75,95)) >= 3 for y,want in rows):
                 hits.append(name)
     except (IndexError,KeyError,TypeError):
@@ -36,18 +40,33 @@ def medicine_tab(rgb):
 
 
 def tab_point(lines, category):
-    """Exact label and its measured center, never a guessed tab or slot."""
+    """Read each crop separately, including OCR that splits PP from 药剂."""
     from unicodedata import normalize
-    found={}
+    parts={k:[] for k in CATEGORIES}
     for text,p in lines:
-        word=''.join(normalize('NFKC',text).split())
-        if (word in CATEGORIES.values() and isinstance(p,tuple) and len(p)==2
-                and 685<=p[1]<731):
-            key=next(k for k in CATEGORIES if CATEGORIES[k]==word)
-            idx=tuple(CATEGORIES).index(key)
-            if abs(p[0]-TAB_X[idx])>35 or key in found:return None
-            found[key]=p
-    return found.get(category) if len(found)==3 else None
+        if (not isinstance(text,str) or not isinstance(p,tuple) or len(p)!=2
+                or not all(type(v) is int for v in p) or not 685<=p[1]<731):
+            return None
+        word=''.join(normalize('NFKC',text).split()).upper()
+        if not word:continue
+        for key,cx in zip(CATEGORIES,TAB_X):
+            if abs(p[0]-cx)<=60:
+                parts[key].append((p[0],p[1],word))
+                break
+        else:return None
+    found={}
+    for key,cx in zip(CATEGORIES,TAB_X):
+        words=sorted(parts[key])
+        # All three labels must be exact. Never discard extra purchase text,
+        # duplicate fragments, another line, or borrow text from a sibling tab.
+        if ''.join(w for x,y,w in words)!=CATEGORIES[key]:return None
+        xs=[x for x,y,w in words]
+        ys=[y for x,y,w in words]
+        x=(xs[0]+xs[-1])//2
+        if (abs(x-cx)>35 or xs[-1]-xs[0]>80 or max(ys)-min(ys)>8
+                or len(set(xs))!=len(xs)):return None
+        found[key]=(x,sum(ys)//len(ys))
+    return found.get(category)
 
 
 def lz4_block(src, expected):
@@ -235,9 +254,21 @@ def prepare(game,db_path,pillow_dir=None):
 def load_cache(path):
     try:
         cache=json.loads(Path(path).read_text(encoding='utf-8'))
-        if (cache.get('schema')!=CACHE_VERSION or
-                any(str(i) not in cache['icons'] for k in ('HP','PP') for i in cache['categories'][k]) or
+        if (not isinstance(cache,dict) or cache.get('schema')!=CACHE_VERSION or
+                not isinstance(cache['icons'],dict) or
+                set(cache['icons'])!={str(i) for k in ('HP','PP') for i in cache['categories'][k]} or
                 any(i not in cache['categories'][k] for i,k in RECOMMENDED.items())):return None
+        # A missing or malformed rival view would make an ambiguous slot look
+        # unique. Validate every identity once, before entering the frame loop.
+        for views in cache['icons'].values():
+            if not isinstance(views,list) or not views:return None
+            for view in views:
+                if not isinstance(view,list) or len(view)<30:return None
+                for point in view:
+                    if (not isinstance(point,list) or len(point)!=5
+                            or not all(type(n) is int for n in point)
+                            or not all(-45<=n<=45 for n in point[:2])
+                            or not all(0<=n<=255 for n in point[2:])):return None
         manifest_dir=Path(cache['game_root'])/'Seer_Data'/'yoo'/'DefaultPackage'/'ManifestFiles'
         version=(manifest_dir/'PackageManifest_DefaultPackage.version').read_text().strip()
         if version!=cache['manifest_version']:return None
@@ -256,26 +287,37 @@ def locate_icon(rgb, cache, item, category):
     # First require a unique low-error target slot, then compare it against
     # EVERY extracted HP/PP identity, even medicine shared by two categories.
     offsets=((0,0),(0,-5),(0,5),(-3,0),(3,0),(-3,-5),(3,-5),(-3,5),(3,5))
-    def score(i,cx,cy):
+    def score(i,cx,cy,limit):
         best=256
         for view in icons[str(i)]:
             if len(view)<30:continue
+            channels=3*len(view)
+            budget=math.ceil(min(limit,best)*channels)
             for ox,oy in offsets:
                 total=0
                 for dx,dy,r,g,b in view:
                     rr,gg,bb=rgb(cx+dx+ox,cy+dy+oy)
                     total+=abs(rr-r)+abs(gg-g)+abs(bb-b)
-                best=min(best,total/(3*len(view)))
+                    # Remaining channel errors cannot lower this sum.
+                    if total>budget:break
+                else:
+                    if total==0:return 0
+                    best=min(best,total/channels)
+                    budget=total
         return best
     hits=[]
     for cx,cy in SLOTS:
-        target=score(item,cx,cy)
-        if target<=40:
+        target=score(item,cx,cy,MAX_ICON_ERROR)
+        if target<=MAX_ICON_ERROR:
             hits.append((target,cx,cy))
+            if len(hits)>1:return None
     if len(hits)!=1:return None
     target,cx,cy=hits[0]
-    rival=min((score(i,cx,cy) for i in icons if str(i)!=str(item)),default=256)
-    return (cx,cy) if rival-target>=18 else None
+    for i in icons:
+        if str(i)==str(item):continue
+        rival=score(i,cx,cy,target+MIN_ICON_MARGIN)
+        if rival-target<MIN_ICON_MARGIN:return None
+    return (cx,cy)
 
 
 def main():

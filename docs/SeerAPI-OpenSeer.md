@@ -50,3 +50,28 @@ SeerAPI 保持独立仓库。本次核对时 Fork 与上游的默认分支 `main
 4. 可视化可沿用 [Replay.html](../assistant/Replay.html)，需要先做输出格式转换。模拟建议不能标成实战执行回执。
 
 本次评估核对了公开文档、源码、接口定义和上述数据查询。没有编译 OpenSeer、下载权重或比较模型胜率。
+
+## SeerAPI 公开仓库参考
+
+本次核对了 [SeerAPI 组织](https://github.com/SeerAPI)的 14 个公开仓库。下表按 DeepSeer 的接入需求标注优先级。
+
+| 优先级 | 仓库 | 用途 |
+| --- | --- | --- |
+| 主库 | [seerapi](https://github.com/SeerAPI/seerapi) · [个人 Fork](https://github.com/txl12/seerapi) | 数据模型、Python 和 TypeScript SDK、Solaris |
+| 极高 | [api-data](https://github.com/SeerAPI/api-data) | 预生成的离线数据和分片索引 |
+| 极高 | [seer-unity-assets](https://github.com/SeerAPI/seer-unity-assets) | 按需取用药剂、精灵头像、属性、魂印和 Buff 图标 |
+| 高 | [albi0](https://github.com/SeerAPI/albi0) | 提取和增量更新 Unity 资源 |
+| 高 | [config-sources](https://github.com/SeerAPI/config-sources) | Flash、H5 和 Unity 原始配置 |
+| 高 | [patch-sources](https://github.com/SeerAPI/patch-sources) | 数据纠错和补丁 |
+| 中高 | [data-update-workflows](https://github.com/SeerAPI/data-update-workflows) | 数据更新流水线 |
+| 中 | [eo-seerapi](https://github.com/SeerAPI/eo-seerapi) | 自建只读 REST 数据服务 |
+| 低 | [seer-unity-assets-pet_anim_part](https://github.com/SeerAPI/seer-unity-assets-pet_anim_part) | 精灵动画资源，避免全量下载 |
+| 低 | [.github](https://github.com/SeerAPI/.github) | 组织配置 |
+
+另外四个仓库 [solaris](https://github.com/SeerAPI/solaris)、[seerapi-python](https://github.com/SeerAPI/seerapi-python)、[seerapi-models](https://github.com/SeerAPI/seerapi-models) 和 [seerapi-ts](https://github.com/SeerAPI/seerapi-ts) 均已迁入主库并归档，无需重复 Fork。
+
+- 根据 `api-data/data/v1/sharded_data/index.json`、各资源的 `id-index.json` 和 `metadata.json`，**2026-12-25 离线快照**共有 88 类资源，其中精灵 4,967 个、技能 27,516 个、魂印 2,178 个、道具 12,825 个、Buff 3,580 个。
+- GitHub 的仓库 `size` 字段显示，`seer-unity-assets` 约 6.2 GB，动画分库约 4.7 GB。实际下载量取决于筛选范围。**静态资源版权归游戏方**，仅按需使用。
+- v1 OpenAPI 有 239 条路径，[v2 OpenAPI](https://api.seerapi.com/docs/v2/openapi.json) 有 115 条路径。两个版本均**只提供 GET 查询**，无法控制游戏客户端。
+
+离线模拟器另见 [OpenSeer 上游](https://github.com/hmty-CHEN/OpenSeer) 和 [个人 Fork](https://github.com/txl12/OpenSeer)。

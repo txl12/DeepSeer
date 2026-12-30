@@ -56,6 +56,7 @@ class SettlementProgress:
         self.attempts = {}
         self.acknowledged = set()
         self.visual_card = None
+        self.ranked_lobby = False
 
     def advance(self, page, note):
         stage = SETTLE_PAGES.index(page)
@@ -97,13 +98,16 @@ class Pilot:
         self.manual_first = queue_match in ('panel', 'practice-panel-manual')
         self.panel_mode = queue_match == 'panel' or self.practice_panel
         self.ranked_loop = queue_match == 'ranked-loop'
+        self.queue_limit = 2 if queue_match == 'practice-two' else None
+        self.queue_claims = 0
         self.single_practice = queue_match == 'practice-match'
         self.match_name = '排位赛' if self.ranked_loop else '练习赛'
         self.loop_name = '连续排位' if self.ranked_loop else '连续练习'
         self.next_mode = 'ranked-loop' if self.ranked_loop else 'practice-match'
-        self.loop = self.ranked_loop or queue_match == 'practice-loop' or self.panel_mode
+        practice_loop = queue_match in ('practice-loop', 'practice-two')
+        self.loop = self.ranked_loop or practice_loop or self.panel_mode
         self.auto_play = queue_match != 'panel'
-        self.auto_next = self.ranked_loop or queue_match == 'practice-loop' or self.practice_panel
+        self.auto_next = self.ranked_loop or practice_loop or self.practice_panel
         self.queue_match = False if self.manual_first else self.next_mode if self.loop else queue_match
         self.play_after = 0
         self.next_after = 0
@@ -143,7 +147,8 @@ class Pilot:
         self.desk.sample_round = self.sync.sample
         mode = (f'{self.loop_name}赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
-        self.note('练习赛专用面板，请手动开始首局练习赛' if self.practice_panel and self.manual_first else
+        self.note('练习赛限两局 · 仅清理启动时的旧排位积分页，不匹配排位，F9 暂停' if self.queue_limit else
+                  '练习赛专用面板，请手动开始首局练习赛' if self.practice_panel and self.manual_first else
                   '练习赛专用自动面板，等待游戏窗口' if self.practice_panel else
                   '只显示建议，首局请手动开始' if self.panel_mode else '助手已就绪，使用鼠标点击，等待' + mode)
         self.thread = None
@@ -435,12 +440,13 @@ class Pilot:
 
     def recover_ranked_card(self):
         """Detect a stranded final score. Do not manufacture a server receipt."""
-        if (not self.ranked_loop or not self.auto_next or self.queued_until
+        cleanup = (self.queue_limit and not self.queue_claims and self.session is None)
+        if (not (self.ranked_loop or cleanup) or not self.auto_next or self.queued_until
                 or self.pending or self.settle_until or time.perf_counter() < self.next_card_check):
             return False
         session, epoch = self.session, self.menu_epoch
         if session is None:
-            if self.started or self.finished or self.queue_match != 'ranked-loop':
+            if self.started or self.finished or self.queue_match != self.next_mode:
                 return False
         elif session[0] or not self.started or not self.sync.gap:
             return False
@@ -646,6 +652,10 @@ class Pilot:
     def guard(self, job=None):
         self.check_window()
         if job is None:
+            if self.queue_limit and (self.queue_claims >= self.queue_limit
+                                     or self.queue_match != 'practice-match'
+                                     or self.next_mode != 'practice-match'):
+                raise Halt()
             if self.started or not self.queue_match or (self.panel_mode and not self.auto_next):
                 raise Halt()
         elif (not self.auto_play or job is not self.pending or self.sync.gap
@@ -717,8 +727,12 @@ class Pilot:
     def claim_queue(self):
         # DOWN was sent. Record it even if the user disabled requeue during
         # the mouse release. All pre-DOWN checks run in the gesture guard.
+        # Count the actual DOWN, even if no subsequent receipt ever arrives.
+        self.queue_claims += 1
         self.queued_until = time.perf_counter() + 150
         self.queue_match = False
+        if self.queue_limit:
+            self.note(f'练习赛匹配已发送 {self.queue_claims}/{self.queue_limit}，等待回执')
 
     def settle(self):
         deadline = self.settle_until
@@ -739,7 +753,15 @@ class Pilot:
                 with self.menu_lock:
                     verify()
                     self.settle_until = 0
+                    if self.queue_limit and self.queue_claims >= self.queue_limit:
+                        self.auto_next = self.queue_match = False
+                        self.stop.set()
+                        self.note('两局练习赛结算完成，停止自动下一局')
+                        return
                     self.queue_match = self.next_mode
+                if self.queue_limit and self.settled_pages.ranked_lobby:
+                    self.pause('已退出旧排位积分页，大厅只有排位，出现练习赛匹配后按 F8')
+                    return
                 self.note(f'已返回{self.match_name}大厅，重新核对匹配按钮')
         except MouseBusy as reason:
             self.defer_mouse(reason)
@@ -805,6 +827,13 @@ class Pilot:
         if self.recover_ranked_card():
             return
         if self.queue_match and not self.started:
+            if self.queue_limit and (self.queue_claims >= self.queue_limit
+                                     or self.next_mode != 'practice-match'
+                                     or self.queue_match != 'practice-match'):
+                self.queue_match = self.auto_next = False
+                self.stop.set()
+                self.note('练习赛次数或模式不符，已停止匹配')
+                return
             try:
                 if self.loop:
                     epoch = self.menu_epoch
@@ -1279,6 +1308,7 @@ class Desktop:
             raise BlockedInput('结算胜负未核实')
         # A hot-reloaded Desktop may still be paired with an older Pilot.
         visual_card = getattr(progress, 'visual_card', None)
+        lobby_mode = None
         previous = None
         for _ in range(2):
             image = self.frame(guard)
@@ -1291,10 +1321,18 @@ class Desktop:
                     if practice_banner(rgb):
                         raise BlockedInput('出现练习赛按钮，暂停连续排位')
                     lobby = ranked_button(rgb) and self.ranked_text(image)
+                elif visual_card:
+                    # Startup cleanup in the bounded practice run. Returning
+                    # to a ranked lobby is a reason to pause, never to queue it.
+                    ranked, practice = ranked_button(rgb), practice_banner(rgb)
+                    if ranked == practice or (lobby_mode is not None and lobby_mode != ranked):
+                        return False
+                    lobby_mode = ranked
+                    lobby = self.ranked_text(image) if ranked else self.practice_text(image)
                 else:
                     if ranked_button(rgb):
                         raise BlockedInput('出现排位按钮，停止续局')
-                    lobby = practice_banner(rgb)
+                    lobby = practice_banner(rgb) and self.practice_text(image)
                 page = SETTLE_PAGES[2] if lobby else None
                 xy = None
             elif visual_card:
@@ -1330,6 +1368,7 @@ class Desktop:
                 if not progress.advance(page, note):
                     return False  # Page already retired; never press it again.
                 if xy is None:
+                    progress.ranked_lobby = bool(lobby_mode)
                     self.starter_notice_sent = False
                     return True  # Both frames verified lobby; queue rechecks OCR.
                 attempt = progress.attempts.get(page)

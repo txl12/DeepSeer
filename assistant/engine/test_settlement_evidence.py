@@ -18,6 +18,7 @@ class SettlementEvidence(TestCase):
         self.progress = SettlementProgress()
         self.desktop = Desktop.__new__(Desktop)
         self.desktop.view = Mock()
+        self.desktop.practice_text = lambda image: image == LOBBY
         self.notes = []
         self.presses = []
         self.now = 100

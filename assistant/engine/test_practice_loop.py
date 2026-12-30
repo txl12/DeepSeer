@@ -109,6 +109,59 @@ class PracticeLoop(unittest.TestCase):
             self.assertTrue(self.p.stop.is_set())
             self.assertEqual(self.p.status, '本局结束，托管停止')
             self.assertLessEqual(len(self.d.queues), 1)
+
+    @patch('controller.time.sleep')
+    def test_two_practices_after_old_score_never_queue_a_third(self, sleep):
+        self.boot('practice-two')
+        p = self.p
+        self.d.ranked_card_evidence.return_value = SCORE_CARD
+        p.tick()
+        self.assertEqual(p.settled_pages.visual_card, SCORE_CARD)
+        self.assertFalse(p.settled_pages.ranked or p.finished or self.d.queues)
+        p.settled_pages.ranked_lobby = True
+        p.tick()
+        self.assertTrue(p.paused)
+        self.assertFalse(self.d.queues)
+        self.d.keys.add(F8)
+        p.tick()
+        self.d.keys.clear()
+        self.d.ranked_card_evidence.return_value = None
+        for bid in (7, 8):
+            p.tick()
+            p.tick()
+            self.assertEqual(self.d.queues, ['practice-match'] * (bid - 6))
+            self.send(*pair(bid))
+            p.tick()
+            self.assertEqual(p.practice_bid, bid)
+            self.send(*pair(bid, winner='enemy'))
+            self.assertFalse(p.settled_pages.visual_card or p.stop.is_set())
+            p.tick()
+        self.assertTrue(p.stop.is_set())
+        self.assertFalse(p.auto_next or p.queue_match)
+        self.assertEqual(p.finished, {7, 8})
+        self.d.keys.add(F8)
+        for _ in range(5):
+            p.tick()
+        self.assertEqual(self.d.queues, ['practice-match'] * 2)
+        self.assertEqual(self.d.settle.call_count, 3)
+
+    def test_practice_cap_counts_down_even_without_match_receipt(self):
+        self.boot('practice-two')
+        self.p.tick()
+        self.assertEqual(self.p.queue_claims, 1)
+        self.p.queued_until = time.perf_counter() - 1
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertEqual(self.d.queues, ['practice-match'])
+
+    def test_bounded_mode_refuses_changed_queue_or_spent_budget(self):
+        for mode, count in (('ranked-loop', 0), ('sports-match', 0), ('practice-match', 2)):
+            self.boot('practice-two')
+            self.p.queue_claims = count
+            self.p.next_mode = mode
+            self.p.tick()
+            self.assertTrue(self.p.stop.is_set())
+            self.assertFalse(self.d.queues)
             self.d.settle.assert_not_called()
 
     def test_explicit_ranked_loop_binds_its_queue_and_pauses_on_f9(self):
@@ -361,6 +414,21 @@ class Screens(unittest.TestCase):
         self.assertTrue(step())
         self.d.tap.assert_called_once()
 
+    def test_cleanup_lobby_must_be_stable_and_cannot_trigger_a_ranked_click(self):
+        progress = SettlementProgress()
+        progress.visual_card = SCORE_CARD
+        self.competitive.return_value = True
+        self.d.practice_text = Mock(return_value=True)
+        self.d.ranked_text = Mock(return_value=True)
+        self.ranked_button.side_effect = [True, False, True, True]
+        self.practice_banner.side_effect = [False, True, False, False]
+        def step():
+            return self.d.settle_once(Mock(), Mock(), 'enemy', progress)
+        self.assertFalse(step())
+        self.assertTrue(step())
+        self.assertTrue(progress.ranked_lobby)
+        self.d.tap.assert_not_called()
+
     def test_ranked_rechecks_both_frames_before_matching_and_after_settlement(self):
         self.competitive.return_value = self.ranked_button.return_value = True
         self.d.view.read.return_value = [('开始', (1395, 620)), ('匹配', (1395, 670))]
@@ -429,6 +497,9 @@ class Screens(unittest.TestCase):
             self.assertEqual([c.args[0] for c in self.d.tap.call_args_list], [(1267, 833), (799, 609)])
             self.assertEqual(sent.acknowledged, {'战斗结果'})
             self.competitive.return_value = self.practice_banner.return_value = True
+            self.d.practice_text = Mock(return_value=False)
+            self.assertFalse(step())
+            self.d.practice_text.return_value = True
             self.assertTrue(step())
             self.assertEqual(sent.acknowledged, {'战斗结果', '结算提示'})
             self.ranked_button.return_value = True

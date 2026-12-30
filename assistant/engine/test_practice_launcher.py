@@ -29,7 +29,7 @@ class PracticeLauncher(unittest.TestCase):
     def test_loop_and_existing_modes_start_once_only(self):
         caps = {38319: 0}
         for mode, queue in [('practice-loop', 'practice-loop'), ('practice-match', 'practice-match'),
-                            ('ranked-loop', 'ranked-loop'),
+                            ('practice-two', 'practice-two'), ('ranked-loop', 'ranked-loop'),
                             ('sports-match', 'sports-match'), ('sports', False), ('panel', 'panel'),
                             ('practice-panel', 'practice-panel'), ('practice-panel-manual', 'practice-panel-manual')]:
             with self.subTest(mode=mode):
@@ -42,6 +42,7 @@ class PracticeLauncher(unittest.TestCase):
 
     def test_invalid_or_expired_requests_never_enable_a_loop(self):
         for mode in ('loop', 'ranked-loops', 'sports-loop', 'practice-loop\nranked',
+                     'practice-two\nranked-loop', 'ranked-two', 'practice-three',
                      'practice-loop'.ljust(32) + 'ranked'):
             self.request.write_text(mode, encoding='ascii')
             self.assertIsNone(start_auto(self.args))
@@ -63,18 +64,22 @@ class PracticeLauncher(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows cmd semantics')
     def test_no_existing_process_does_not_abort_before_start(self):
         # Reproduce findstr's "no prior instance" exit code. Run only the
-        # request-writing section in an isolated directory, never the GUI.
+        # mode and request sections in an isolated directory, never the GUI.
         base = Path(__file__).resolve().parents[1]
         cmd = (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii')
         snippet = cmd[cmd.index('echo See .autobattle'):cmd.index('start "" /wait')]
         batch = self.root / 'flag-test.cmd'
-        batch.write_text('@echo off\nset DEEPSEER_AUTOPLAY=practice-loop\n'
-                         'cmd /d /c exit 1\n' + snippet + 'echo reached-stub\nexit /b 0\n',
+        batch.write_text(cmd.split('cd /d', 1)[0] + 'cmd /d /c exit 1\n' + snippet +
+                         'echo reached-stub\nexit /b 0\n:usage\nexit /b 2\n',
                          encoding='ascii')
-        result = subprocess.run([os.environ['COMSPEC'], '/d', '/c', batch.name],
-                                cwd=self.root, capture_output=True, timeout=5)
-        self.assertIn(b'reached-stub', result.stdout)
-        self.assertEqual(take_request(self.request), 'practice-loop')
+        for args, mode in [([], 'practice-match'), (['loop'], 'practice-loop'),
+                           (['practice-two'], 'practice-two'), (['practice-two', 'ranked'], None)]:
+            with self.subTest(args=args):
+                result = subprocess.run([os.environ['COMSPEC'], '/d', '/c', batch.name, *args],
+                                        cwd=self.root, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0 if mode else 2)
+                self.assertEqual(self.request.exists(), bool(mode))
+                self.assertEqual(take_request(self.request), mode)
 
     def test_batch_entries_are_explicit_and_reject_unknown_modes_before_start(self):
         # Inspect text only. Neither launcher may be executed by these tests.
@@ -87,6 +92,7 @@ class PracticeLauncher(unittest.TestCase):
         options = re.findall(r'if /I "%~1"=="([\w-]+)" set "DEEPSEER_AUTOPLAY=([\w-]+)"', before_start)
         self.assertEqual(dict(options), {
             'panel': 'panel', 'practice': 'practice-match', 'loop': 'practice-loop',
+            'practice-two': 'practice-two',
             'watch': 'sports', 'ranked': 'sports-match', 'ranked-loop': 'ranked-loop',
             'practice-panel': 'practice-panel', 'practice-panel-manual': 'practice-panel-manual',
         })
@@ -95,6 +101,21 @@ class PracticeLauncher(unittest.TestCase):
         wrapper = (base / 'Practice-Loop.cmd').read_text(encoding='ascii')
         self.assertIn('if not [%1]==[]', wrapper)
         self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" loop')
+
+    def test_practice_two_wrapper_takes_no_options_and_announces_limit(self):
+        base = Path(__file__).resolve().parents[1]
+        wrapper = (base / 'Practice-Two.cmd').read_text(encoding='ascii')
+        self.assertIn('if not [%1]==[]', wrapper)
+        self.assertIn('exit /b 2', wrapper)
+        self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" practice-two')
+        cmd = (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii')
+        before_marker, usage = cmd.split('> ".autobattle\\run-once"', 1)
+        message = before_marker.split('if "%DEEPSEER_AUTOPLAY%"=="practice-two" (', 1)[1].split(')', 1)[0]
+        self.assertIn('previous score screen', message)
+        self.assertIn('up to two practice matches only', message)
+        self.assertIn('Never queue for ranked matches', message)
+        self.assertIn('F9 pauses', message)
+        self.assertIn('practice-two', usage.split(':usage\n', 1)[1])
 
     def test_ranked_loop_has_a_separate_explicit_entry_and_warning(self):
         base = Path(__file__).resolve().parents[1]

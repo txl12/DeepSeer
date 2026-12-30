@@ -98,10 +98,13 @@ def draft_dialog(rgb):
     return max(rgb(800, 608)) < 170
 
 
-# Only exact, full OCR prompts checked against a real practice-screen capture
-# belong here. The historical unit-test strings have no image provenance.
-# Leave unverified phases manual; never learn an allowlist from the live frame.
-VERIFIED_DRAFT_QUESTIONS = {phase: frozenset() for phase in ('ban', 'starter', 'lineup')}
+# Full prompts visually checked in the 1600x900 ranked client. Only normalize
+# width and whitespace. Diagnostic observations never authorize new prompts.
+VERIFIED_DRAFT_QUESTIONS = {
+    'ban': frozenset({'你已经选择三个禁用精灵了,确定禁用吗?'}),
+    'starter': frozenset({'确定选择该精灵作为你的首发精灵吗?'}),
+    'lineup': frozenset(),
+}
 _DRAFT_VETO = (
     '购买', '付费', '支付', '充值', '消耗', '花费', '钻石', '金币', '点券', '赛尔豆',
     '商城', '兑换', '领取', '礼包', '取消', '放弃', '投降', '逃跑', '退出', '离开',

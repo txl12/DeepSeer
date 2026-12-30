@@ -1355,7 +1355,9 @@ class Desktop:
             return False
         header = self.view.read(image, (670, 90, 930, 239), preserve_text=True)
         headings = [''.join(t.split()) for t, _ in header]
-        return headings.count('首发') == 1 and not any('出战' in t or '禁用' in t for t in headings)
+        if any('出战' in t or '禁用' in t for t in headings):
+            return False
+        return headings.count('首发') == 1 or ''.join(headings) == '选择首发精灵'
 
     def draft_timeout_once(self, guard, note, sent, acknowledged, claim, acknowledge):
         # Only the exact user-observed, single-button notice is actionable.

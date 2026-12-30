@@ -58,6 +58,17 @@ class ButtonEvidence(unittest.TestCase):
                                 ('starter', '首发'), ('ban', '禁用'), ('lineup', '出战')]:
                 self.assertIsNone(draft_question(phase, text))
 
+    def test_live_draft_questions_require_exact_prompt_and_matching_stage(self):
+        for phase, raw in [('ban', '你已经选择三个禁用精灵了，确定禁用吗？'),
+                           ('starter', '确定选择该精灵作为你的首发精灵吗？')]:
+            with self.subTest(phase=phase):
+                self.assertTrue(draft_question(phase, raw))
+                self.assertIsNone(draft_question(phase, raw[:-1]))
+                self.assertIsNone(draft_question(phase, '购买' + raw))
+                self.assertIsNone(draft_question('lineup', raw))
+        self.assertIsNone(draft_question('ban', BAN_FIXTURE))
+        self.assertIsNone(draft_question('lineup', LINEUP_FIXTURE))
+
     def test_risks_are_vetoed_even_if_mistakenly_whitelisted(self):
         cases = [('lineup', '是否放弃出战？'), ('lineup', '是否确认排位出战？'),
                  ('ban', '是否花费金币禁用？'), ('starter', '取消首发？'),

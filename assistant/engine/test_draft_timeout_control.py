@@ -156,6 +156,10 @@ class TimeoutVisionEntry(TestCase):
         self.assertFalse(self.d.starter_board('board'))
         self.d.view.read.return_value = [('出战阵容首发', (800,120))]
         self.assertFalse(self.d.starter_board('board'))
+        self.d.view.read.return_value = [('选择', (800,120)), ('首发精灵', (800,165))]
+        self.assertTrue(self.d.starter_board('board'))
+        self.d.view.read.return_value = [('选择首发精灵', (800,120)), ('出战', (800,165))]
+        self.assertFalse(self.d.starter_board('board'))
         self.d.view.read.return_value = [('首发', (800,120))]
         self.assertTrue(self.d.starter_board('board'))
 

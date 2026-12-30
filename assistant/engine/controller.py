@@ -77,6 +77,7 @@ class Pilot:
         self.pending = None
         self.sent = {}
         self.confirmed = set()
+        self.unverified = {}
         self.status = ''
         self.bound = None
         self.paused = False
@@ -365,6 +366,7 @@ class Pilot:
         self.queued_until = 0
         self.sent = {}
         self.confirmed.clear()
+        self.unverified.clear()
         self.sync = RoundSync()
         self.desk.sample_round = self.sync.sample
         self.next_read = 0
@@ -393,7 +395,16 @@ class Pilot:
                 if key not in self.confirmed:
                     verdict = receipt(plan, msg)
                     if verdict:
-                        self.confirmed.add(key)
+                        # Missing a receipt is NOT an acknowledgement. Keep the
+                        # sent key (never send it again), but accept a later
+                        # corrected history row. Deduplicate repeated gap notes.
+                        if verdict.endswith('，未核实'):
+                            if key in self.unverified:
+                                continue
+                            self.unverified[key] = verdict
+                        else:
+                            self.confirmed.add(key)
+                            self.unverified.pop(key, None)
                         self.note(f'{plan.phase} {plan.server_round or plan.turn} {plan.label} · {verdict}')
         if kind == 'source_lost' or result.get('type') == 'end' or (msg.get('battle') or {}).get('result'):
             with self.menu_lock:
@@ -445,8 +456,10 @@ class Pilot:
                 self.note('回合数据倒退或不完整，忽略本次建议')
                 return
             if self.sync.gap:
+                # Preserve a genuinely new, valid, unsent recommendation at
+                # its original receive time. OCR may have been wrong; only the
+                # input thread can prove the screen has recovered.
                 self.note(self.sync.gap)
-                return
         if self.paused or not self.auto_play or received < self.play_after:
             return
         if result.get('type') != 'advice':
@@ -464,7 +477,7 @@ class Pilot:
             return
         if plan.key in self.sent:
             return
-        self.pending = (plan, received)
+        self.pending = (plan, received, bool(self.sync.gap) and not draft)
 
     def check_window(self):
         if self.stop.is_set() or self.paused:
@@ -486,7 +499,7 @@ class Pilot:
             raise Halt()
         return True
 
-    def monitor(self):
+    def monitor(self, expected=None):
         # The recorder may be silent for a whole turn. Keep checking on the
         # input thread without writing extra responses into the model protocol.
         if not self.session or self.session[0] or not self.sync.data:
@@ -500,7 +513,7 @@ class Pilot:
 
         def idle():
             self.check_window()
-            if self.pending or self.sync is not clock:
+            if self.pending is not expected or self.sync is not clock:
                 raise Halt()
 
         self.desk.read_turn(self.desk.frame(idle), idle)
@@ -649,6 +662,20 @@ class Pilot:
             self.monitor()
             return
         plan = job[0]
+        # A gap prohibits input, not read-only monitoring. A job created
+        # during it must see two samples of its exact recorder round before
+        # it can re-enter the normal screen/slot/age/identity checks.
+        deferred = len(job) > 2 and job[2]
+        if self.sync.gap or (deferred and
+                (self.sync.screen != plan.server_round or self.sync.candidate != plan.server_round)):
+            if (not self.auto_play or plan.key in self.sent or job[1] < self.play_after
+                    or time.perf_counter() - job[1] > 20):
+                if self.pending is job:
+                    self.pending = None
+                self.monitor()
+            else:
+                self.monitor(expected=job)
+            return
         retry_job = False
         try:
             self.guard(job)

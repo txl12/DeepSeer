@@ -9,6 +9,21 @@
 | 确认本局谁上场、哪个技能能用 | [DeepSeer 的识别流程](../assistant/RECOGNITION.md) | 当前槽位、剩余 PP 和结果需要实况快照及回执。图鉴不能补回缺失的回合。 |
 | 离线 6 对 6 对战、比较策略和训练 | [hmty-CHEN/OpenSeer](https://github.com/hmty-CHEN/OpenSeer) | 作者标明一次性发布，后续机制可能变化。建议独立运行并记录数据版本。 |
 
+## SeerAPI 可以提供什么
+
+SeerAPI 保持独立仓库。本次核对时 Fork 与上游的默认分支 `main` 均为 `793003e`，本地检出的 `v2` 与两端的 `fcc2739` 一致。以下能力按 v2 核对。
+
+| 组件 | 可用于 DeepSeer 的工作 |
+| --- | --- |
+| [Python SDK](https://github.com/txl12/seerapi/blob/fcc27395330c5504777377570348e56dbef2f5bf/sdks/python/README.md) | 局外批量查精灵、技能、属性、魂印、道具及素材，按公开编号生成本地索引 |
+| [TypeScript SDK](https://github.com/txl12/seerapi/blob/fcc27395330c5504777377570348e56dbef2f5bf/sdks/ts/README.md) | 在图鉴或回放界面使用类型化查询，或用 Drizzle 读取匹配版本的 SQLite 数据 |
+| [Solaris](https://github.com/txl12/seerapi/blob/fcc27395330c5504777377570348e56dbef2f5bf/packages/solaris/README.md) | 需要完整离线库时，按固定版本的配置和补丁重建 SQLite 快照 |
+| [独立 api-data 仓库](https://github.com/SeerAPI/api-data) | 作为预生成资料来源。读取 `data/v1` 前先转换字段并校验版本，避免覆盖 v2 缓存 |
+
+本次请求 [v2 OpenAPI](https://api.seerapi.com/docs/v2/openapi.json) 得到 115 条路径，公开操作均为 GET。未发现账号库存、实时回合、出招、用药、确认或结算接口。[高级活力药剂 300018](https://api.seerapi.com/v2/item/300018) 可恢复 20 次技能使用次数，[龙的振奋药水 300750](https://api.seerapi.com/v2/item/300750) 可解除能力下降并恢复 5 点 PP。本次两个单条查询和[双条查询](https://api.seerapi.com/v2/item?ids=300018&ids=300750&limit=2)均返回 200。遇到 522、缺条目或快照切换时应保留旧缓存，不能把查询失败解释成没有药。
+
+当前助手实际接入的是下文的第五技能索引。扩展药品索引时，应分开记录静态效果、实况允许使用的药、模型首选、画面定位、选择回执和执行回执。即使药品图标匹配，也不能据此推断当前背包有库存或本回合已经恢复 PP。游戏不在前台时沿用[窗口输入保护](../assistant/AUTO_BATTLE.md#游戏窗口在后台时)。
+
 ## SeerAPI v2 的更新与核对
 
 [更新脚本](../assistant/Refresh-Catalog.cmd)调用[本地索引模块](../assistant/engine/seer_catalog.py)。先从安装包的 `moves` 表取出所有零上限技能，再加入三个已知候选编号，兼容尚未收录它们的老版本。范围之外的新技能需要更新本地库后再次刷新。
@@ -34,4 +49,4 @@
 3. 对照[引擎动作表](https://github.com/hmty-CHEN/OpenSeer/blob/main/docs/engine.md)，将动作 0–4 映射到当时的五个技能槽，5–10 映射到当时的队伍顺序。先比较合法动作集合，再比较同一局面下的选择。优先覆盖零上限第五技能、对方换宠、倒下补位和药品耗尽。
 4. 可视化可沿用 [Replay.html](../assistant/Replay.html)，需要先做输出格式转换。模拟建议不能标成实战执行回执。
 
-本次评估核对了公开文档、源码和上述两个 API 条目。没有编译 OpenSeer、下载权重或比较模型胜率。
+本次评估核对了公开文档、源码、接口定义和上述数据查询。没有编译 OpenSeer、下载权重或比较模型胜率。

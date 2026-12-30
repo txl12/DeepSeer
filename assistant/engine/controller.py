@@ -571,7 +571,7 @@ class Pilot:
             self.queued_until = 0
             self.next_notice_check = 0  # The first in-match prompt can appear immediately.
             if self.restore_sent_at:
-                self.note('精灵恢复确认后收到本局数据，不再匹配')
+                self.note('精灵恢复确认后收到本局数据，不再重复本局匹配')
             if not self.paused:
                 self.note('已收到手动开局数据' if manual else f'已收到{self.match_name}第 {len(self.finished) + 1} 局数据')
         if self.session is not None:
@@ -727,7 +727,8 @@ class Pilot:
         # Both the menu entry and the final guard before DOWN must agree
         # with the original launch mode and unspent matching budget.
         return self.queue_limit is not None and (
-            self.queue_claims >= self.queue_limit or self.queue_match != self.limited_mode
+            len(self.finished) >= self.queue_limit or self.queue_claims >= self.queue_limit
+            or self.queue_match != self.limited_mode
             or self.next_mode != self.limited_mode)
 
     def guard(self, job=None):
@@ -873,6 +874,13 @@ class Pilot:
                             self.queued_until = 0
                             self.queue_match = self.next_mode
                             self.note('恢复提示已消失，双帧核实练习赛大厅，重新核对唯一匹配入口')
+                        elif (self.limited_mode == 'practice-match' and self.queue_limit == 2
+                              and self.queue_claims == 1 and not self.finished and self.auto_next):
+                            # A verified restore-only attempt still costs one DOWN.
+                            # Spend only the remaining request, never refund the first.
+                            self.queued_until = 0
+                            self.queue_match = self.next_mode
+                            self.note('已核实恢复后仍在练习赛大厅，仅余一次匹配，重新核对入口')
                         else:
                             self.note('恢复提示已消失，已核实练习赛大厅，等待原匹配回执，不重复匹配')
             elif not self.try_practice_restore(verify):
@@ -920,11 +928,13 @@ class Pilot:
                         self.note(f'已核实{mode}大厅，结束恢复，未匹配')
                         self.stop.set()
                         return
-                    if self.single_game or (self.queue_limit and self.queue_claims >= self.queue_limit):
+                    if self.single_game or (self.queue_limit and (
+                            self.queue_claims >= self.queue_limit or len(self.finished) >= self.queue_limit)):
                         self.auto_next = self.queue_match = False
                         self.stop.set()
                         self.note(f'单局{self.match_name}结算完成，已返回大厅，不再匹配' if self.single_game
-                                  else f'两局{self.match_name}结算完成，停止自动下一局')
+                                  else f'两局{self.match_name}结算完成，停止自动下一局' if len(self.finished) == 2
+                                  else f'已结算 {len(self.finished)} 局{self.match_name}，匹配次数已用完，停止自动下一局')
                         return
                     self.queue_match = self.next_mode
                 if self.limited_mode == 'practice-match' and self.settled_pages.ranked_lobby:

@@ -190,8 +190,8 @@ class PracticeLoop(unittest.TestCase):
             self.assertFalse(self.d.queues)
             self.d.settle.assert_not_called()
 
-    def boot_practice_restore(self, visible=True):
-        self.boot('practice-one')
+    def boot_practice_restore(self, visible=True, mode='practice-one'):
+        self.boot(mode)
         self.p.pet_names = {123: '测试精灵'}
         self.restore_visible = visible
         self.lobby_verified = False
@@ -212,6 +212,33 @@ class PracticeLoop(unittest.TestCase):
         self.d.restore_practice = restore
         self.d.restored_lobby = lobby
         self.p.tick()
+
+    def test_two_click_cap_includes_restore_only_attempt(self):
+        self.boot_practice_restore(mode='practice-two')
+        self.p.tick()
+        self.assertTrue(self.p.restore_sent_at)
+        self.lobby_verified = True
+        self.p.restore_sent_at -= 6
+        self.p.next_notice_check = 0
+        self.p.tick()
+        self.p.tick()
+        self.assertEqual(self.p.queue_claims, 2)
+        self.send(*pair(7))
+        self.send(*pair(7, winner='enemy'))
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertIn('已结算 1 局', self.p.status)
+        self.assertEqual(self.p.finished, {7})
+        self.d.keys.add(F8)
+        self.p.tick()
+        self.assertEqual(self.d.queues, ['practice-match'] * 2)
+
+    def test_completed_games_also_cap_bounded_mode(self):
+        self.boot('practice-two')
+        self.p.finished.update([7, 8])
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertFalse(self.d.queues)
 
     def test_preexisting_practice_restore_accepts_draft_without_queue(self):
         self.boot_practice_restore()

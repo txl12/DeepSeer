@@ -30,7 +30,7 @@ class PracticeLauncher(unittest.TestCase):
         caps = {38319: 0}
         for mode, queue in [('practice-loop', 'practice-loop'), ('practice-match', 'practice-match'),
                             ('practice-two', 'practice-two'), ('ranked-two', 'ranked-two'),
-                            ('ranked-loop', 'ranked-loop'),
+                            ('ranked-loop', 'ranked-loop'), ('ranked-one', 'ranked-one'),
                             ('sports-match', 'sports-match'), ('sports', False), ('panel', 'panel'),
                             ('practice-panel', 'practice-panel'), ('practice-panel-manual', 'practice-panel-manual')]:
             with self.subTest(mode=mode):
@@ -76,6 +76,7 @@ class PracticeLauncher(unittest.TestCase):
         for args, mode in [([], 'practice-match'), (['loop'], 'practice-loop'),
                            (['practice-two'], 'practice-two'), (['practice-two', 'ranked'], None),
                            (['ranked'], 'sports-match'), (['ranked-loop'], 'ranked-loop'),
+                           (['ranked-one'], 'ranked-one'), (['ranked-one', 'ranked-loop'], None),
                            (['ranked-two'], 'ranked-two'), (['ranked-two', 'ranked-loop'], None),
                            (['practice-two', 'ranked-two'], None), (['ranked-two', 'practice'], None)]:
             with self.subTest(args=args):
@@ -96,7 +97,7 @@ class PracticeLauncher(unittest.TestCase):
         options = re.findall(r'if /I "%~1"=="([\w-]+)" set "DEEPSEER_AUTOPLAY=([\w-]+)"', before_start)
         self.assertEqual(dict(options), {
             'panel': 'panel', 'practice': 'practice-match', 'loop': 'practice-loop',
-            'practice-two': 'practice-two', 'ranked-two': 'ranked-two',
+            'practice-two': 'practice-two', 'ranked-two': 'ranked-two', 'ranked-one': 'ranked-one',
             'watch': 'sports', 'ranked': 'sports-match', 'ranked-loop': 'ranked-loop',
             'practice-panel': 'practice-panel', 'practice-panel-manual': 'practice-panel-manual',
         })
@@ -155,6 +156,13 @@ class PracticeLauncher(unittest.TestCase):
         self.assertIn('Queue at most twice', message)
         self.assertIn('F9 pauses', message)
         self.assertIn('ranked-two', usage.split(':usage\n', 1)[1])
+
+    def test_single_ranked_explicit_only(self):
+        base = Path(__file__).resolve().parents[1]
+        wrapper = (base / 'Ranked-One.cmd').read_text(encoding='ascii')
+        self.assertIn('if not [%1]==[] exit /b 2', wrapper)
+        self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" ranked-one')
+        self.assertIn('Queue once. No requeue.', (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii'))
 
     def test_ranked_loop_has_a_separate_explicit_entry_and_warning(self):
         base = Path(__file__).resolve().parents[1]

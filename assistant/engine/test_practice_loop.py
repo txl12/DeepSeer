@@ -190,6 +190,37 @@ class PracticeLoop(unittest.TestCase):
             self.assertFalse(self.d.queues)
             self.d.settle.assert_not_called()
 
+    def test_one_ranked_settles_without_auto_next(self):
+        self.boot('ranked-one')
+        p = self.p
+        self.assertFalse(p.auto_next)
+        self.d.ranked_card_evidence.return_value = SCORE_CARD
+        p.tick()
+        self.d.ranked_card_evidence.assert_not_called()
+        self.assertEqual(p.queue_claims, 1)
+        for msg in (pair(1, draft), pair(1), pair(1, winner='enemy')):
+            self.send(*msg)
+            self.assertFalse(p.auto_next)
+            p.tick()
+        self.assertTrue(p.stop.is_set())
+        self.assertIn('已返回大厅，不再匹配', p.status)
+        self.d.keys.add(F8)
+        for _ in range(4):
+            p.tick()
+        self.assertEqual(self.d.queues, ['ranked-loop'])
+        self.assertEqual(self.d.settle.call_count, 1)
+        self.assertFalse(p.auto_next or p.queue_match)
+
+    def test_single_ranked_missing_receipt_cannot_requeue(self):
+        self.boot('ranked-one')
+        p = self.p
+        p.tick()
+        p.queued_until = time.perf_counter() - 1
+        p.tick()
+        self.assertTrue(p.stop.is_set())
+        self.assertFalse(p.auto_next)
+        self.assertEqual(self.d.queues, ['ranked-loop'])
+
     def test_two_ranked_only_then_stop_after_lobby_even_on_f8(self):
         self.boot('ranked-two')
         p = self.p

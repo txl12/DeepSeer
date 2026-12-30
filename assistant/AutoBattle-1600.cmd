@@ -7,6 +7,7 @@ if /I "%~1"=="practice" set "DEEPSEER_AUTOPLAY=practice-match"
 if /I "%~1"=="practice-two" set "DEEPSEER_AUTOPLAY=practice-two"
 if /I "%~1"=="loop" set "DEEPSEER_AUTOPLAY=practice-loop"
 if /I "%~1"=="ranked" set "DEEPSEER_AUTOPLAY=sports-match"
+if /I "%~1"=="ranked-one" set "DEEPSEER_AUTOPLAY=ranked-one"
 if /I "%~1"=="ranked-two" set "DEEPSEER_AUTOPLAY=ranked-two"
 if /I "%~1"=="ranked-loop" set "DEEPSEER_AUTOPLAY=ranked-loop"
 if /I "%~1"=="watch" set "DEEPSEER_AUTOPLAY=sports"
@@ -44,6 +45,8 @@ if "%DEEPSEER_AUTOPLAY%"=="practice-loop" (
 ) else if "%DEEPSEER_AUTOPLAY%"=="practice-two" (
     echo Dismiss the previous score screen if present. Play up to two practice matches only.
     echo Never queue for ranked matches. F9 pauses. F8 resumes in the same window.
+) else if "%DEEPSEER_AUTOPLAY%"=="ranked-one" (
+    echo WARNING: Ranked matches affect your rank and points. Queue once. No requeue. F9 pauses.
 ) else if "%DEEPSEER_AUTOPLAY%"=="ranked-two" (
     echo WARNING: Ranked matches affect your rank and points. Queue at most twice.
     echo F9 pauses. F8 resumes in the same window.
@@ -71,7 +74,7 @@ rem in this file while the assistant runs. Never re-read a matching request.
     exit /b
 )
 :usage
-echo Usage: AutoBattle-1600.cmd [panel ^| practice-panel ^| practice-panel-manual ^| practice ^| practice-two ^| loop ^| watch ^| ranked ^| ranked-two ^| ranked-loop]
+echo Usage: AutoBattle-1600.cmd [panel ^| practice-panel ^| practice-panel-manual ^| practice ^| practice-two ^| loop ^| watch ^| ranked ^| ranked-one ^| ranked-two ^| ranked-loop]
 exit /b 2
 :missing
 echo Place this launcher in the patched DeepSeer release folder.

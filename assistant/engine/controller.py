@@ -118,7 +118,7 @@ class Pilot:
         self.timeout_sent = set()
         self.timeout_acknowledged = set()
         self.timeout_poll = 0
-        self.timeout_phase = -1
+        self.draft_stage = -1
         self.timeout_seq = 0
         self.timeout_waiting = False
         self.sync = RoundSync()
@@ -382,7 +382,7 @@ class Pilot:
         self.timeout_context = None
         self.timeout_sent.clear()
         self.timeout_acknowledged.clear()
-        self.timeout_phase = -1
+        self.draft_stage = -1
         self.timeout_seq = 0
         self.timeout_waiting = False
         self.started = False
@@ -507,6 +507,9 @@ class Pilot:
             return
         if plan.key in self.sent:
             return
+        if plan.phase == 'starter' and self.draft_stage != DRAFT.index('starter'):
+            self.note('首发阶段已推进，忽略迟到的建议')
+            return
         self.pending = (plan, received, bool(self.sync.gap) and not draft)
 
     def capture_draft_timeout(self, msg):
@@ -520,17 +523,17 @@ class Pilot:
         self.timeout_context = None
         if (msg.get('type') != 'bp_snapshot' or phase not in DRAFT
                 or bp.get('rule_mode') != 'sports' or not bid
-                or self.practice_bid != bid or self.session != (True, bid)):
+                or self.session != (True, bid)):
             return
         stage = DRAFT.index(phase)
         seq = source.get('seq') if isinstance(source, dict) else None
-        if stage < self.timeout_phase or (type(seq) is int and seq < self.timeout_seq):
+        if stage < self.draft_stage or (type(seq) is int and seq < self.timeout_seq):
             return  # delayed earlier phases cannot reopen the notice scope
-        self.timeout_phase = stage
+        self.draft_stage = stage
         if type(seq) is not int or seq <= 0:
             return
         self.timeout_seq = seq
-        if phase == 'starter':
+        if phase == 'starter' and self.practice_bid == bid:
             self.timeout_context = (bid, seq)
             self.timeout_poll = 0
 
@@ -586,7 +589,10 @@ class Pilot:
             if self.started or not self.queue_match or (self.panel_mode and not self.auto_next):
                 raise Halt()
         elif (not self.auto_play or job is not self.pending or self.sync.gap
-              or job[1] < self.play_after or time.perf_counter()-job[1] > 20):
+              or job[1] < self.play_after or time.perf_counter()-job[1] > 20
+              or (job[0].phase == 'starter' and
+                  (self.draft_stage != DRAFT.index('starter')
+                   or self.session != (True, job[0].battle)))):
             raise Halt()
         return True
 
@@ -1247,6 +1253,17 @@ class Desktop:
             time.sleep(.055)
         raise Halt()
 
+    def starter_board(self, image):
+        # A generic twelve-pet board also appears during lineup. Require the
+        # actual starter heading, not merely the shared card-grid geometry.
+        from vision import timeout_draft_geometry
+        rgb = pixels(image)
+        if timeout_draft_geometry(rgb) or draft_dialog(rgb) or not draft_board(rgb):
+            return False
+        header = self.view.read(image, (670, 90, 930, 239), preserve_text=True)
+        headings = [''.join(t.split()) for t, _ in header]
+        return headings.count('首发') == 1 and not any('出战' in t or '禁用' in t for t in headings)
+
     def draft_timeout_once(self, guard, note, sent, acknowledged, claim, acknowledge):
         # Only the exact user-observed, single-button notice is actionable.
         # Keep sending and post-action visual evidence as distinct operations.
@@ -1268,9 +1285,7 @@ class Desktop:
             elif sent and not acknowledged:
                 # The absence of the dialog alone is not success; black or
                 # ambiguous animation frames cannot certify the starter board.
-                header = self.view.read(image, (670, 90, 930, 239))
-                if (not draft_board(rgb) or draft_dialog(rgb)
-                        or '首发' not in ''.join(t for t, _ in header)):
+                if not self.starter_board(image):
                     return True
                 state = 'board', None
             else:
@@ -1301,6 +1316,7 @@ class Desktop:
             if plan.phase == 'starter':
                 if timeout_draft_geometry(rgb):
                     raise DraftNotice()
+                return self.starter_board(image)
             if draft_board(rgb):
                 return True
             header = self.view.read(image, (670, 90, 930, 239))
@@ -1312,8 +1328,11 @@ class Desktop:
         for i, slot in enumerate(plan.slots):
             if plan.phase == 'starter':
                 # The only starter slot has not been claimed yet.
-                if timeout_draft_geometry(pixels(self.frame(guard))):
+                image = self.frame(guard)
+                if timeout_draft_geometry(pixels(image)):
                     raise DraftNotice()
+                if not self.starter_board(image):
+                    raise Halt()
             xy = draft_slot(plan.phase, slot)
             self.tap(xy, guard, claim if i == 0 else None)
             note(f'{plan.phase} 已点击第 {slot} 格')

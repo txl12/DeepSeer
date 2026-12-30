@@ -79,6 +79,22 @@ class TimeoutScope(TestCase):
         self.assertIsNone(self.p.timeout_context)
         self.assertEqual(len(self.attempts),1)
 
+    def test_late_starter_advice_cannot_reopen_completed_phase(self):
+        self.boot('practice-panel')
+        message, recommendation = draft('starter')
+        message['source'] = {'seq': 4}
+        self.p.before(message)
+        self.p.observe(message, recommendation, time.perf_counter())
+        job = self.p.pending
+        self.assertIsNotNone(job)
+        self.assertTrue(self.p.guard(job))
+        self.send('lineup', seq=5)
+        self.p.before(message)
+        self.p.observe(message, recommendation, time.perf_counter())
+        self.assertIsNone(self.p.pending)
+        with self.assertRaises(Halt):
+            self.p.guard(job)
+
     def test_f9_and_lost_focus_block_notice(self):
         self.boot('practice-panel')
         self.send()
@@ -132,6 +148,28 @@ class TimeoutVisionEntry(TestCase):
         self.assertEqual(self.sends,[(800,609)])
         self.assertTrue(self.step('notice',sent=True))
         self.assertEqual(self.sends,[(800,609)])
+
+    def test_starter_requires_exact_heading_and_rechecks_at_click(self):
+        from autobattle import plan_for
+        plan = plan_for(*draft('starter'))
+        self.d.view.read.return_value = [('出战', (800,120))]
+        self.assertFalse(self.d.starter_board('board'))
+        self.d.view.read.return_value = [('出战阵容首发', (800,120))]
+        self.assertFalse(self.d.starter_board('board'))
+        self.d.view.read.return_value = [('首发', (800,120))]
+        self.assertTrue(self.d.starter_board('board'))
+
+        def change_after_ready(guard, detect):
+            self.assertTrue(detect('board'))
+            self.assertTrue(detect('board'))
+            self.d.view.read.return_value = [('出战', (800,120))]
+            return 'board', True
+
+        self.d.wait_panel = change_after_ready
+        self.d.frame = lambda guard: 'board'
+        with self.assertRaises(Halt):
+            self.d.draft(plan, lambda: True, lambda: None, lambda _: None)
+        self.assertFalse(self.sends)
 
     def test_clear_requires_two_positive_board_frames_after_send(self):
         self.assertTrue(self.step('blank',sent=True))

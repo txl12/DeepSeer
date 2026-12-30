@@ -376,8 +376,12 @@ def result_dialog(view, image, rgb, winner, *, ranked=False):
         if b > 110 and b - r >= 50 and b - g >= 28:
             return None  # Also reject the bright-blue variant of a second button.
 
-    def single_line(box, scale, expected, center):
+    def single_line(box, scale, expected, center, *, button=False):
         rows = view.read(image, box, scale, preserve_text=True)
+        if button and not rows:
+            # At 1280x720 the tight button crop may be empty after resampling.
+            # Keep the original hit area and reject extra text on either side.
+            rows = view.read(image, (450, 552, 1150, 680), 1, preserve_text=True)
         if len(rows) != 1:
             return None
         text, xy = rows[0]
@@ -389,11 +393,12 @@ def result_dialog(view, image, rgb, winner, *, ranked=False):
 
     scale, message = prompts[winner]
     messages = {message}
-    if ranked and winner == 'player':
+    # A concession produces the same notice in practice and ranked play.
+    if winner == 'player':
         messages.update(('对方认输！你获得胜利！', '对方认输!你获得胜利!'))
     if not single_line((10, 355, 1590, 546), scale, messages, (799, 453)):
         return None
-    return single_line((685, 575, 915, 648), 2, {'确认'}, (799, 609))
+    return single_line((685, 575, 915, 648), 2, {'确认'}, (799, 609), button=True)
 
 
 # A user-provided practice screenshot (2026-12-30 08:22:25) proved this

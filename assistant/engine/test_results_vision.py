@@ -193,6 +193,7 @@ class ResultDialog(unittest.TestCase):
         self.lines = {
             self.message: [('恭 喜 你 获 得 了 胜 利', (799, 453))],
             self.button: [('确 认', (800, 609))],
+            (450, 552, 1150, 680): [],
         }
         self.pixels = {
             (15, 340): (145, 170, 231),
@@ -222,17 +223,33 @@ class ResultDialog(unittest.TestCase):
             self.lines[self.message] = [(text, (799, 453))]
             self.assertIsNone(self.locate())
 
-    def test_opponent_concession_only_in_ranked_after_verified_win(self):
+    def test_opponent_concession_after_verified_win_in_both_modes(self):
         def ranked(winner):
             return result_dialog(self.view, self.image, lambda x, y: self.pixels[x, y],
                                  winner, ranked=True)
         self.lines[self.message] = [('对方认输！你获得胜利！', (799, 453))]
         self.assertEqual(ranked('player'), (800, 609))
-        self.assertIsNone(self.locate())
+        self.assertEqual(self.locate(), (800, 609))
+        self.assertIsNone(self.locate('enemy'))
         self.assertIsNone(ranked('enemy'))
         for msg in ('对方认输', '确认认输？', '对方认输！你获得胜利！再来一局'):
             self.lines[self.message] = [(msg, (799, 453))]
             self.assertIsNone(ranked('player'))
+            self.assertIsNone(self.locate())
+
+    def test_scaled_concession_uses_wider_button_row_only_for_blank_ocr(self):
+        wide = (450, 552, 1150, 680)
+        self.lines[self.message] = [('对 方 认 输 ！ 你 获 得 胜 利 ！', (792, 453))]
+        self.lines[self.button] = []
+        self.lines[wide] = [('确 认', (799, 608))]
+        self.assertEqual(self.locate(), (799, 608))
+        self.assertIsNone(self.locate('enemy'))
+        for rows in ([], [('确认', (920, 609))], [('确认', (800, 609)), ('取消', (640, 609))],
+                     [('确认购买', (800, 609))]):
+            with self.subTest(rows=rows), patch.dict(self.lines, {wide: rows}):
+                self.assertIsNone(self.locate())
+        self.lines[self.button] = [('确认￥1', (799, 608))]
+        self.assertIsNone(self.locate())
 
     def test_single_defeat_confirmation_only_after_loss(self):
         self.lines[self.message] = [('很 遗 憾 ， 你 战 败 了', (799, 453))]

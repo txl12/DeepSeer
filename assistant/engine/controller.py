@@ -802,10 +802,53 @@ class Pilot:
         # the mouse release. All pre-DOWN checks run in the gesture guard.
         # Count the actual DOWN, even if no subsequent receipt ever arrives.
         self.queue_claims += 1
+        self.next_notice_check = 0
         self.queued_until = time.perf_counter() + 150
         self.queue_match = False
         if self.queue_limit:
             self.note(f'{self.match_name}匹配已发送 {self.queue_claims}/{self.queue_limit}，等待回执')
+
+    def poll_ranked_closed(self):
+        """Only an outstanding ranked request owns this pre-draft prompt."""
+        dismiss = getattr(self.desk, 'dismiss_ranked_closed', None)
+        if not self.ranked_loop or not self.queue_claims or not dismiss:
+            return
+        now = time.perf_counter()
+        if now < self.next_notice_check:
+            return
+        self.next_notice_check = now + ROUND_POLL
+        deadline, epoch = self.queued_until, self.menu_epoch
+        sent = False
+
+        def verify():
+            self.check_window()
+            if (self.started or self.session or self.queue_match or self.menu_epoch != epoch
+                    or self.queued_until != deadline or time.perf_counter() >= deadline):
+                raise Halt()
+
+        def claim():
+            nonlocal sent
+            sent = True
+            self.note('6V6 排位未开放，已发送一次确认，等待核实大厅')
+
+        lobby = False
+        try:
+            verify()
+            lobby = dismiss(verify, claim)
+        except MouseBusy as reason:
+            self.defer_mouse(reason)
+        except BlockedInput as reason:
+            self.pause(str(reason) or '排位提示被遮挡')
+        finally:
+            # DOWN consumes this dismissal even if focus or OCR is lost. A
+            # rejected queue is never refunded and never counts as a result.
+            if sent:
+                with self.menu_lock:
+                    self.queued_until = 0
+                    self.queue_match = self.auto_next = False
+                    self.stop.set()
+                self.note('6V6 排位未开放，' + ('已核实返回大厅' if lobby else '未核实返回大厅')
+                          + '，停止托管，不再匹配')
 
     def settle(self):
         deadline = self.settle_until
@@ -916,6 +959,8 @@ class Pilot:
             if time.perf_counter() > self.queued_until:
                 self.stop.set()
                 self.note('未收到匹配回执，停止托管，不重复点击')
+            else:
+                self.poll_ranked_closed()
             return
         if self.poll_notice():
             return
@@ -1583,6 +1628,32 @@ class Desktop:
         self.tap((1398, 645), guard, claim)
         note(f'已点击{name}匹配，等待选人数据')
         return True
+
+    def dismiss_ranked_closed(self, guard, claim):
+        """Confirm only the opening-hours rejection, then observe without retry."""
+        previous = None
+        for _ in range(2):
+            image = self.frame(guard)
+            xy = vision.ranked_closed_dialog(self.view, image, pixels(image))
+            guard()
+            if not xy or (previous and not same_button(previous, xy)):
+                return False
+            if not previous:
+                previous = xy
+                time.sleep(.16)
+        self.tap(xy, guard, claim)
+        stable = False
+        for _ in range(8):
+            time.sleep(.18)
+            image = self.frame(guard)
+            rgb = pixels(image)
+            lobby = (not vision.timeout_draft_geometry(rgb) and competitive(rgb)
+                     and not practice_banner(rgb) and ranked_button(rgb) and self.ranked_text(image))
+            guard()
+            if lobby and stable:
+                return True
+            stable = lobby
+        return False
 
     def wait_panel(self, guard, detect, timeout=18, *, obsolete=None):
         start = time.perf_counter()

@@ -464,12 +464,19 @@ def late_ban_dialog(view, image, rgb):
         (unicodedata.normalize('NFKC', _TIMEOUT_BAN), (792, 453)),), 188)
 
 
-def _carried_notice(view, image, rgb, body, body_threshold):
+def ranked_closed_dialog(view, image, rgb):
+    """Exact two-line 6V6 rejection. Windows OCR reads both dashes as 一."""
+    return _carried_notice(view, image, rgb, (
+        ('6V6巅峰战的开放时间为每日11:00一15:00和18:00一22:00,请稍', (800, 439)),
+        ('后再来。', (793, 467))), None, title_threshold=None)
+
+
+def _carried_notice(view, image, rgb, body, body_threshold, *, title_threshold=175):
     if not timeout_draft_geometry(rgb):
         return None
     for box, scale, threshold, expected in (
             (_TIMEOUT_BODY, 1, body_threshold, body),
-            (_TIMEOUT_TITLE, 2, 175, (('提示', (800, 286)),)),
+            (_TIMEOUT_TITLE, 2, title_threshold, (('提示', (800, 286)),)),
             (_TIMEOUT_BUTTON, 2, None, (('确认', (799, 609)),))):
         rows = view.read(image, box, scale, threshold, preserve_text=True)
         if len(rows) != len(expected):

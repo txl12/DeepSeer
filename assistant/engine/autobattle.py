@@ -305,6 +305,18 @@ def display_round(msg, result):
     return shown
 
 
+def monika_has_law(battle, player):
+    """The current actor must have both soul 2492 and an active law counter."""
+    if player['pet_id'] != 3711:
+        return False
+    rows = [p for p in battle['players']['player']['pets'] if p['pet_id'] == 3711]
+    if len(rows) != 1 or not any(effect.get('effect_id') == 2492
+                                 for effect in rows[0].get('effects', ())):
+        return False
+    levels = [sign.get('lv') for sign in player.get('signs', ()) if sign.get('id') == 155]
+    return len(levels) == 1 and positive(levels[0]) and levels[0] <= 5
+
+
 def battle_plan(battle, result, *, pp_caps=None, fifths=None, reasons=None):
     def reject(reason):
         if reasons is not None:
@@ -350,9 +362,14 @@ def battle_plan(battle, result, *, pp_caps=None, fifths=None, reasons=None):
             return reject('精灵已倒下或技能栏无法唯一定位')
         slot = positions[0]
         pp = skills[slot-1].get('pp')
-        if not positive(pp):
-            if slot != 5 or type(pp) is not int or pp != 0:
+        if type(pp) is not int or pp < 0:
+            return reject('技能 PP 耗尽或未知')
+        if pp == 0 and slot != 5:
+            # sim/resources/monika_runtime.h: moni_set_law ignores PP
+            # during active law. Both live legal lists still gate the move.
+            if not monika_has_law(battle, player):
                 return reject('技能 PP 耗尽或未知')
+        elif pp == 0:
             # A grey, intrinsically zero-PP fifth can still be playable.
             # The index is keyed by skill, but permission is specific to its owner.
             cap = pp_caps.get(target) if pp_caps is not None else None

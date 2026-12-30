@@ -14,6 +14,44 @@ def monika():
 
 
 class SkillEligibility(unittest.TestCase):
+    def law_move(self):
+        msg, reply, player = monika()
+        player['skills'][2]['id'] = reply['top'][0]['skill_id'] = 26358
+        player['signs'] = [{'id': 155, 'lv': 4}]
+        msg['battle']['players']['player']['pets'][0]['effects'] = [{'effect_id': 2492}]
+        return msg, reply, player
+
+    def test_active_law_allows_regular_zero_pp_move(self):
+        msg, reply, player = self.law_move()
+        for level in (1, 4, 5):
+            player['signs'][0]['lv'] = level
+            plan = plan_for(msg, reply, pp_caps={26358: 5})
+            self.assertEqual((plan.actor, plan.ids, plan.slots), (3711, (26358,), (3,)))
+
+    def test_law_needs_active_counter_and_own_soul(self):
+        msg, reply, player = self.law_move()
+        for level in (None, 0, -1, 6, True, '4'):
+            player['signs'][0]['lv'] = level
+            self.assertIsNone(plan_for(msg, reply))
+        for signs in ([], [{'id': 156, 'lv': 4}], [{'id': 155, 'lv': 3}]*2):
+            player['signs'] = signs
+            self.assertIsNone(plan_for(msg, reply))
+        msg, reply, player = self.law_move()
+        pets = msg['battle']['players']['player']['pets']
+        pets[1]['effects'] = pets[0].pop('effects')
+        self.assertIsNone(plan_for(msg, reply))
+
+    def test_law_cannot_replace_missing_pp_or_legal_actions(self):
+        for pp in (None, -1, '0', False):
+            msg, reply, player = self.law_move()
+            player['skills'][2]['pp'] = pp
+            self.assertIsNone(plan_for(msg, reply))
+        for key in ('legal', 'legal_actions'):
+            msg, reply, _ = self.law_move()
+            source = reply if key == 'legal' else msg['battle']['_live']
+            source[key] = []
+            self.assertIsNone(plan_for(msg, reply))
+
     def test_monika_fifth_can_be_selected_with_all_tiles_grey(self):
         msg, reply, _ = monika()
         for caps in (None, {}, {38319: 0}):

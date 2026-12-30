@@ -95,6 +95,40 @@ class ReloadTests(unittest.TestCase):
         self.assertFalse(self.old.closed)
         self.assertIs(self.pilot.desk, self.old)
 
+    def test_first_lobby_tick_accepts_both_queued_and_new_requests(self):
+        for before in (True, False):
+            with self.subTest(before=before), patch.object(ar.time, 'monotonic', return_value=10), \
+                    patch.object(ar, 'fresh_actions', return_value=self.stage()) as load:
+                self.gate.next_check = 0
+                self.pilot.settle_until = 20
+                if before:
+                    self.signal()
+                self.gate.poll(self.pilot)
+                load.assert_not_called()
+                if not before:
+                    self.signal()
+                self.pilot.settle_until = 0
+                self.gate.poll(self.pilot)
+                load.assert_called_once()
+                self.assertEqual(ar.read(self.gate.status).split()[1], 'loaded')
+
+    def test_locked_ack_retries_only_the_reply_without_pausing_or_reloading(self):
+        self.signal()
+        self.pilot.settle_until = 20
+        self.gate.poll(self.pilot)
+        self.assertEqual(ar.read(self.gate.status).split()[1], 'waiting')
+        self.pilot.settle_until = 0
+        with patch.object(ar, 'fresh_actions', return_value=self.stage()) as load:
+            with patch.object(ar, 'write', side_effect=PermissionError()):
+                self.gate.poll(self.pilot)
+            self.assertTrue(self.gate.pending)
+            self.pilot.started = True
+            self.gate.poll(self.pilot)
+            self.assertFalse(self.gate.pending)
+            self.assertFalse(self.pilot.paused)
+            self.assertEqual(ar.read(self.gate.status).split()[1], 'loaded')
+            load.assert_called_once()
+
     def test_bad_update_keeps_previous_driver(self):
         self.signal()
         with patch.object(ar, 'fresh_actions', side_effect=SyntaxError()):

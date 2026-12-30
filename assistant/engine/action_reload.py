@@ -78,6 +78,8 @@ class ReloadGate:
         self.status = folder / 'reload.status'
         self.session = uuid.uuid4().hex
         self.pending = ''
+        self.reply = ''
+        self.was_idle = False
         self.next_check = 0
         self.publish('ready')
 
@@ -86,39 +88,55 @@ class ReloadGate:
 
     def poll(self, pilot):
         now = time.monotonic()
-        if now < self.next_check:
-            return
-        self.next_check = now + .4
+        idle = pilot.reload_idle()
+        became_idle = idle and not self.was_idle
+        self.was_idle = idle
+        # The first tick back in the lobby can already claim the next match.
+        # Throttle empty file checks, never an acknowledged or just-idle job.
         if not self.pending:
+            if not became_idle and now < self.next_check:
+                return
+            self.next_check = now + .4
             request = read(self.command)
             if not request:
                 return
-            self.command.unlink(missing_ok=True)
+            try:
+                self.command.unlink(missing_ok=True)
+            except OSError:
+                return
             session, _, ident = request.partition(' ')
             if (session != self.session or len(ident) != 32
                     or any(c not in '0123456789abcdef' for c in ident)):
                 return
             self.pending = ident
-            self.publish('waiting')
-        if not pilot.reload_idle():
-            return
-        try:
-            loaded = pilot.reload_actions(fresh_actions)
-        except Exception as exc:
-            pilot.note('出招模块更新失败，保留当前版本 · ' + type(exc).__name__)
-            state = 'failed'
-        else:
-            if not loaded:
+            self.reply = 'waiting'
+        if idle and self.reply in ('', 'waiting'):
+            try:
+                loaded = pilot.reload_actions(fresh_actions)
+            except Exception as exc:
+                pilot.note('出招模块更新失败，保留当前版本 · ' + type(exc).__name__)
+                self.reply = 'failed'
+            else:
+                if loaded:
+                    self.reply = 'loaded'
+        if self.reply:
+            # On Windows the client may still have the old status file open.
+            # Retry the acknowledgement only, never the action swap itself.
+            try:
+                self.publish(self.reply)
+            except OSError:
                 return
-            state = 'loaded'
-        try:
-            self.publish(state)
-        finally:
-            self.pending = ''
+            if self.reply != 'waiting':
+                self.pending = ''
+            self.reply = ''
 
     def close(self):
         if read(self.status).split()[:1] == [self.session]:
-            self.status.unlink(missing_ok=True)
+            try:
+                self.status.unlink(missing_ok=True)
+            except OSError:
+                # A reader can briefly deny deletion. Do not block OCR cleanup.
+                pass
 
 
 def request(folder, timeout=6):
@@ -133,8 +151,14 @@ def request(folder, timeout=6):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         state = read(status).split()
+        if (state and state[0] != session) or not status.exists():
+            return 'offline'
         if len(state) == 3 and state[0] == session and state[2] == ident:
-            return state[1]
+            if state[1] in ('failed', 'loaded'):
+                return state[1]
+            if state[1] == 'waiting':
+                # The host only publishes waiting after deferring the swap.
+                return 'waiting'
         time.sleep(.1)
     return 'unconfirmed'
 

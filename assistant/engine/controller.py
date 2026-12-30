@@ -55,6 +55,7 @@ class SettlementProgress:
         self.stage = -1
         self.attempts = {}
         self.acknowledged = set()
+        self.visual_card = None
 
     def advance(self, page, note):
         stage = SETTLE_PAGES.index(page)
@@ -107,6 +108,7 @@ class Pilot:
         self.play_after = 0
         self.next_after = 0
         self.menu_epoch = 0
+        self.next_card_check = 0
         self.menu_lock = threading.RLock()
         self.resume_held = False
         self.pet_names, self.move_names = pet_names or {}, move_names or {}
@@ -234,7 +236,10 @@ class Pilot:
         # Revoke menu input before inference, including in-flight OCR.
         if msg.get('type') in ('bp_snapshot', 'battle_snapshot', 'source_lost'):
             with self.menu_lock:
+                if self.stale(msg):  # A score check may have retired this match.
+                    return
                 self.menu_epoch += 1
+                self.next_card_check = time.perf_counter() + 5
                 self.queue_match = False
                 self.settle_until = 0
                 self.started = True
@@ -387,7 +392,24 @@ class Pilot:
             self.note(reason + f'，{self.loop_name}已停止')
             self.stop.set()
             return
-        self.finished.add(bid)
+        self.retire_match(bid, outcome['winner'])
+        if not self.auto_next or received < self.next_after:
+            self.settle_until = 0
+            self.note('本局已结束，等待手动开局' if not self.paused else '暂停 · 本局已结束')
+            return
+        if self.focus_suspended:
+            self.note(f'临时暂停 · {self.match_name}第 {len(self.finished)} 局已结算，返回原窗口后自动恢复')
+        elif self.paused:
+            self.note(f'暂停 · {self.match_name}第 {len(self.finished)} 局已结算，保持暂停，按 F8 恢复')
+        else:
+            self.note(f'{self.match_name}第 {len(self.finished)} 局已结算，等待结果画面')
+        self.settle_until = time.perf_counter() + 45
+
+    def retire_match(self, bid, winner):
+        """Under menu_lock, discard old action state before enabling settlement."""
+        if bid is not None:
+            self.finished.add(bid)
+        self.cancel()
         self.session = None
         self.practice_bid = None
         self.timeout_context = None
@@ -405,21 +427,46 @@ class Pilot:
         self.sync = RoundSync()
         self.desk.sample_round = self.sync.sample
         self.next_read = 0
-        self.winner = outcome['winner']
+        self.winner = winner
         self.settled_pages.clear()
         self.info = ('本局已结束', '', '')
-        if not self.auto_next or received < self.next_after:
-            self.settle_until = 0
-            self.note('本局已结束，等待手动开局' if not self.paused else '暂停 · 本局已结束')
-            return
-        if self.focus_suspended:
-            self.note(f'临时暂停 · {self.match_name}第 {len(self.finished)} 局已结算，返回原窗口后自动恢复')
-        elif self.paused:
-            self.note(f'暂停 · {self.match_name}第 {len(self.finished)} 局已结算，保持暂停，按 F8 恢复')
-        else:
-            self.note(f'{self.match_name}第 {len(self.finished)} 局已结算，等待结果画面')
-        # Publish the new input phase only after discarding all last-game state.
-        self.settle_until = time.perf_counter() + 45
+
+    def recover_ranked_card(self):
+        """Detect a stranded final score. Do not manufacture a server receipt."""
+        if (not self.ranked_loop or not self.auto_next or self.queued_until
+                or self.pending or self.settle_until or time.perf_counter() < self.next_card_check):
+            return False
+        session, epoch = self.session, self.menu_epoch
+        if session is None:
+            if self.started or self.finished or self.queue_match != 'ranked-loop':
+                return False
+        elif session[0] or not self.started or not self.sync.gap:
+            return False
+        self.next_card_check = time.perf_counter() + .75
+
+        def verify():
+            self.check_window()
+            if (self.session != session or self.menu_epoch != epoch or self.pending
+                    or not self.auto_next or self.queued_until or self.settle_until):
+                raise Halt()
+
+        verify()
+        card = self.desk.ranked_card_evidence(self.desk.frame(verify))
+        if not card or (session and card[2] != self.sync.screen):
+            return False
+        for _ in range(2):
+            time.sleep(.45)
+            verify()
+            if self.desk.ranked_card_evidence(self.desk.frame(verify)) != card:
+                return True  # Reobserve from scratch, no input on this tick.
+        with self.menu_lock:
+            verify()
+            self.retire_match(session[1] if session else None, card[0])
+            self.settled_pages.visual_card = card
+            self.settle_until = time.perf_counter() + 45
+        self.note(('缺结束回执' if session else '启动时检测到上局积分页')
+                  + f'，已核实第 {card[2]} 回合排位积分页三帧，等待结算复核')
+        return True
 
     def _observe(self, msg, result, received):
         if self.stop.is_set():
@@ -752,6 +799,8 @@ class Pilot:
             if time.perf_counter() > self.queued_until:
                 self.stop.set()
                 self.note('未收到匹配回执，停止托管，不重复点击')
+            return
+        if self.recover_ranked_card():
             return
         if self.queue_match and not self.started:
             try:
@@ -1201,14 +1250,26 @@ class Desktop:
             raise Halt()
         self.press(bound, xy, guard, claim, swipe)
 
+    def ranked_card_evidence(self, image):
+        rgb = pixels(image)
+        if competitive(rgb) or draft_dialog(rgb) or vision.timeout_draft_geometry(rgb):
+            return None
+        card = vision.ranked_card(self.view, image)
+        if not card:
+            return None
+        turn = visible_round(self.view.read(image, ROUND_RECT, 4))
+        return (card[0], card[1], turn, card[2]) if turn else None
+
     def settle_once(self, guard, note, winner, progress):
         if winner not in ('player', 'enemy', 'draw'):
             raise BlockedInput('结算胜负未核实')
+        # A hot-reloaded Desktop may still be paired with an older Pilot.
+        visual_card = getattr(progress, 'visual_card', None)
         previous = None
         for _ in range(2):
             image = self.frame(guard)
             rgb = pixels(image)
-            if vision.timeout_draft_geometry(rgb) and self.handle_starter_notice(image, guard, note):
+            if not visual_card and vision.timeout_draft_geometry(rgb) and self.handle_starter_notice(image, guard, note):
                 time.sleep(.18)
                 return False
             if competitive(rgb):
@@ -1222,6 +1283,13 @@ class Desktop:
                     lobby = practice_banner(rgb)
                 page = SETTLE_PAGES[2] if lobby else None
                 xy = None
+            elif visual_card:
+                # Recovery only authorizes this exact card. An unknown dialog
+                # or another result must never inherit the permission.
+                card = self.ranked_card_evidence(image)
+                if not card or card != visual_card or card[0] != winner:
+                    return False
+                page, xy = SETTLE_PAGES[1], card[3]
             else:
                 # Re-read even previously sent pages; sending DOWN is not an
                 # acknowledgement. Ambiguous screens never authorize input.

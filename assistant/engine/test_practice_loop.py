@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 from controller import SettlementProgress, BlockedInput, Desktop, F8, F9, Halt, Pilot
 from test_autobattle import FakeDesktop, draft, fight
 
+SCORE_CARD = ('enemy', '王者0分', 34, (799, 704))
+
 
 def pair(bid=7, factory=fight, winner=None):
     msg, reply = factory()
@@ -26,6 +28,7 @@ class Desk(FakeDesktop):
         super().__init__()
         self.queues = []
         self.settle = Mock(return_value=True)
+        self.ranked_card_evidence = Mock(return_value=None)
 
     def queue_once(self, guard, note, mode, *, claim=None):
         guard()
@@ -140,6 +143,75 @@ class PracticeLoop(unittest.TestCase):
             self.p.tick()
             self.assertTrue(self.p.stop.is_set())
             self.assertFalse(self.p.pending or self.d.plays)
+
+    def stalled_ranked_match(self):
+        self.boot('ranked-loop')
+        self.p.tick()
+        self.send(*pair())
+        self.p.tick()
+        self.d.shown = 34
+        self.d.ranked_card_evidence.reset_mock()
+        self.d.ranked_card_evidence.return_value = SCORE_CARD
+        self.p.sync.sample(34)
+        self.p.sync.sample(34)
+        self.assertTrue(self.p.sync.gap)
+
+    @patch('controller.time.sleep')
+    def test_missing_end_requires_quiet_gap_and_stable_score_before_lobby(self, sleep):
+        self.stalled_ranked_match()
+        self.p.tick()
+        self.d.ranked_card_evidence.assert_not_called()
+        self.p.next_card_check = 0
+        self.p.tick()
+        self.assertEqual(self.d.ranked_card_evidence.call_count, 3)
+        self.assertEqual(self.p.finished, {7})
+        self.assertEqual(self.p.settled_pages.visual_card, SCORE_CARD)
+        self.assertFalse(self.p.started or self.p.session or self.p.pending or self.p.sent)
+        self.assertTrue(self.p.stale(pair(winner='enemy')[0]))
+        self.d.settle.assert_not_called()
+        self.p.tick()
+        self.d.settle.assert_called_once_with('enemy', self.p.settled_pages)
+        self.assertEqual(self.d.queues, ['ranked-loop'])
+        self.p.tick()
+        self.assertEqual(self.d.queues, ['ranked-loop'] * 2)
+
+    @patch('controller.time.sleep')
+    def test_score_at_start_only_in_continuous_ranked_mode(self, sleep):
+        for mode in ('practice-loop', 'practice-match', 'sports-match', 'panel', 'ranked-loop'):
+            self.boot(mode)
+            self.d.ranked_card_evidence.return_value = SCORE_CARD
+            self.p.tick()
+            self.assertFalse(self.p.finished)
+            if mode == 'ranked-loop':
+                self.assertFalse(self.d.queues)
+                self.assertEqual(self.p.settled_pages.visual_card, SCORE_CARD)
+                self.assertTrue(self.p.settle_until)
+            else:
+                self.d.ranked_card_evidence.assert_not_called()
+                self.assertFalse(self.p.settle_until)
+
+    @patch('controller.time.sleep')
+    def test_score_must_match_the_screen_round_and_remain_stable(self, sleep):
+        self.stalled_ranked_match()
+        self.d.ranked_card_evidence.side_effect = [
+            ('enemy', '王者0分', 33, (799, 704)), SCORE_CARD, None]
+        for _ in range(2):
+            self.p.next_card_check = 0
+            self.p.tick()
+            self.assertFalse(self.p.finished or self.p.settle_until)
+            self.assertEqual(self.p.session, (False, 7))
+        self.d.settle.assert_not_called()
+
+    def test_f9_or_new_snapshot_revokes_score_check(self):
+        for interrupt in (lambda: self.d.keys.add(F9), lambda: self.p.before(pair()[0])):
+            self.stalled_ranked_match()
+            self.p.next_card_check = 0
+            with patch('controller.time.sleep', side_effect=lambda _: interrupt()):
+                with self.assertRaises(Halt):
+                    self.p.tick()
+            self.assertFalse(self.p.finished or self.p.settle_until)
+            self.assertEqual(self.p.session, (False, 7))
+            self.d.settle.assert_not_called()
 
     def test_unsafe_or_unrelated_end(self):
         m, r = pair(winner='player')
@@ -267,6 +339,27 @@ class Screens(unittest.TestCase):
             context = patch('controller.' + name, return_value=False)
             setattr(self, name.split('.')[-1], context.start())
             self.addCleanup(context.stop)
+
+    def test_visual_recovery_only_dismisses_the_verified_card_twice_checked(self):
+        progress = SettlementProgress(ranked=True)
+        progress.visual_card = SCORE_CARD
+        self.d.ranked_card_evidence = Mock()
+        def step():
+            return self.d.settle_once(Mock(), Mock(), 'enemy', progress)
+        for changed in (None, ('enemy', '王者1分', 34, (799, 704)),
+                        ('player', '王者0分', 34, (799, 704))):
+            self.d.ranked_card_evidence.side_effect = [SCORE_CARD, changed]
+            self.assertFalse(step())
+            self.d.tap.assert_not_called()
+            self.result_dialog.assert_not_called()
+        self.d.ranked_card_evidence.side_effect = [SCORE_CARD, SCORE_CARD]
+        self.assertFalse(step())
+        self.d.tap.assert_called_once()
+        self.assertEqual(self.d.tap.call_args.args[0], SCORE_CARD[3])
+        self.competitive.return_value = self.ranked_button.return_value = True
+        self.d.view.read.return_value = [('开始', (1395, 620)), ('匹配', (1395, 670))]
+        self.assertTrue(step())
+        self.d.tap.assert_called_once()
 
     def test_ranked_rechecks_both_frames_before_matching_and_after_settlement(self):
         self.competitive.return_value = self.ranked_button.return_value = True

@@ -49,8 +49,9 @@ def same_button(first, second):
 
 
 class SettlementProgress:
-    def __init__(self, *, ranked=False):
+    def __init__(self, *, ranked=False, retry=True):
         self.ranked = ranked
+        self.retry = retry
         self.clear()
 
     def clear(self):
@@ -77,8 +78,9 @@ class Pilot:
                  pet_names=None, move_names=None):
         self.root = Path(root) / '.autobattle'
         self.root.mkdir(exist_ok=True)
-        self.logfile = self.root / 'sports.log'
-        if self.logfile.exists():
+        self.lobby_only = queue_match == 'lobby-only'
+        self.logfile = self.root / ('lobby.log' if self.lobby_only else 'sports.log')
+        if self.logfile.exists() and not self.lobby_only:
             self.logfile.replace(self.root / 'previous.log')
         self.logfile.write_text('', encoding='utf-8')
         self.lock = threading.Lock()
@@ -108,9 +110,9 @@ class Pilot:
         self.next_mode = 'ranked-loop' if self.ranked_loop else 'practice-match'
         practice_loop = queue_match in ('practice-loop', 'practice-two')
         self.loop = self.ranked_loop or practice_loop or self.panel_mode
-        self.auto_play = queue_match != 'panel'
+        self.auto_play = queue_match != 'panel' and not self.lobby_only
         self.auto_next = self.ranked_loop or practice_loop or self.practice_panel
-        self.queue_match = False if self.manual_first else self.next_mode if self.loop else queue_match
+        self.queue_match = False if self.manual_first or self.lobby_only else self.next_mode if self.loop else queue_match
         self.play_after = 0
         self.next_after = 0
         self.menu_epoch = 0
@@ -123,7 +125,7 @@ class Pilot:
         self.queued_until = 0
         self.settle_until = 0
         self.winner = None
-        self.settled_pages = SettlementProgress(ranked=self.ranked_loop)
+        self.settled_pages = SettlementProgress(ranked=self.ranked_loop, retry=not self.lobby_only)
         self.planner = plan_for
         self.check_receipt = receipt
         self.pp_caps = pp_caps
@@ -151,7 +153,8 @@ class Pilot:
         self.cover_count = 0
         mode = (f'{self.loop_name}赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
-        self.note('练习赛限两局 · 仅清理启动时的旧排位积分页，不匹配排位，F9 暂停' if self.queue_limit else
+        self.note('仅退出已核实的积分页，不匹配、不出招，F9 取消' if self.lobby_only else
+                  '练习赛限两局 · 仅清理启动时的旧排位积分页，不匹配排位，F9 暂停' if self.queue_limit else
                   '练习赛专用面板，请手动开始首局练习赛' if self.practice_panel and self.manual_first else
                   '练习赛专用自动面板，等待游戏窗口' if self.practice_panel else
                   '只显示建议，首局请手动开始' if self.panel_mode else '助手已就绪，使用鼠标点击，等待' + mode)
@@ -452,21 +455,22 @@ class Pilot:
     def recover_ranked_card(self):
         """Detect a stranded final score. Do not manufacture a server receipt."""
         cleanup = (self.queue_limit and not self.queue_claims and self.session is None)
-        if (not (self.ranked_loop or cleanup) or not self.auto_next or self.queued_until
+        if (not (self.ranked_loop or cleanup or self.lobby_only)
+                or not (self.auto_next or self.lobby_only) or self.queued_until
                 or self.pending or self.settle_until or time.perf_counter() < self.next_card_check):
             return False
         session, epoch = self.session, self.menu_epoch
         if session is None:
-            if self.started or self.finished or self.queue_match != self.next_mode:
+            if self.started or self.finished or (not self.lobby_only and self.queue_match != self.next_mode):
                 return False
-        elif session[0] or not self.started or not self.sync.gap:
+        elif self.lobby_only or session[0] or not self.started or not self.sync.gap:
             return False
         self.next_card_check = time.perf_counter() + .75
 
         def verify():
             self.check_window()
             if (self.session != session or self.menu_epoch != epoch or self.pending
-                    or not self.auto_next or self.queued_until or self.settle_until):
+                    or not (self.auto_next or self.lobby_only) or self.queued_until or self.settle_until):
                 raise Halt()
 
         verify()
@@ -662,6 +666,8 @@ class Pilot:
 
     def guard(self, job=None):
         self.check_window()
+        if self.lobby_only:
+            raise Halt()
         if job is None:
             if self.queue_limit and (self.queue_claims >= self.queue_limit
                                      or self.queue_match != 'practice-match'
@@ -752,7 +758,8 @@ class Pilot:
         def verify():
             self.check_window()
             if (self.started or self.settle_until != deadline
-                    or self.menu_epoch != epoch or not self.auto_next):
+                    or self.menu_epoch != epoch or not (self.auto_next or self.lobby_only)
+                    or (self.lobby_only and not self.settled_pages.visual_card)):
                 raise Halt()
             if time.perf_counter() >= deadline:
                 self.pause(f'未能确认结算或{self.match_name}大厅，检查画面后按 F8 重试')
@@ -764,6 +771,11 @@ class Pilot:
                 with self.menu_lock:
                     verify()
                     self.settle_until = 0
+                    if self.lobby_only:
+                        mode = '排位' if self.settled_pages.ranked_lobby else '练习赛'
+                        self.note(f'已核实{mode}大厅，结束恢复，未匹配')
+                        self.stop.set()
+                        return
                     if self.queue_limit and self.queue_claims >= self.queue_limit:
                         self.auto_next = self.queue_match = False
                         self.stop.set()
@@ -837,6 +849,11 @@ class Pilot:
             return
         if self.settle_until:
             self.settle()
+            return
+        if self.lobby_only:
+            if not self.recover_ranked_card() or not self.settle_until:
+                self.note('未核实稳定的排位积分页，结束恢复')
+                self.stop.set()
             return
         if self.queued_until and not self.started:
             if time.perf_counter() > self.queued_until:
@@ -1409,6 +1426,8 @@ class Desktop:
                     return True  # Both frames verified lobby; queue rechecks OCR.
                 attempt = progress.attempts.get(page)
                 if attempt:
+                    if not getattr(progress, 'retry', True):
+                        return False
                     old_winner, old_xy, sent_at, count = attempt
                     if (old_winner != winner or not same_button(old_xy, xy)
                             or not same_button(old_xy, pos)):

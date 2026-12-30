@@ -33,6 +33,7 @@ Windows 的 [IsIconic](https://learn.microsoft.com/zh-cn/windows/win32/api/winus
 | `AutoBattle-1600.cmd` 或带参数 `practice` | 尝试一次练习赛匹配。无法确认点击位置时取消匹配 |
 | 双击 `Practice-Loop.cmd` 或运行 `AutoBattle-1600.cmd loop` | 连续匹配练习赛，按 F9 暂停。不会切换到排位赛 |
 | `Practice-Two.cmd` | 每次启动最多发送两次练习赛匹配。仅在首次匹配前可清理已经核实的旧排位积分页，出现排位按钮即暂停，绝不点击排位。第二局结算回到大厅后关闭自动下一局，F8 不会追加次数 |
+| `Recover-Lobby.cmd` | 普通权限下仅恢复停滞的排位积分页。先关闭助手，将游戏留在前台。复核相同画面后最多发送一次关闭操作，核对大厅后退出。F9 取消。无录制、出招或匹配能力 |
 | `AutoBattle-1600.cmd ranked` | 尝试一次排位匹配，会影响段位 |
 | `Ranked-Loop.cmd` 或 `AutoBattle-1600.cmd ranked-loop` | 连续排位，会影响段位。仅在明确要重复排位时使用。F9 暂停，F8 恢复 |
 

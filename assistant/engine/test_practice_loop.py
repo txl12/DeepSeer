@@ -145,6 +145,32 @@ class PracticeLoop(unittest.TestCase):
         self.assertEqual(self.d.queues, ['practice-match'] * 2)
         self.assertEqual(self.d.settle.call_count, 3)
 
+    @patch('controller.time.sleep')
+    def test_lobby_only_has_no_match_or_battle_permissions(self, sleep):
+        for ranked in (False, True):
+            self.boot('lobby-only')
+            p = self.p
+            self.assertFalse(p.auto_play or p.auto_next or p.queue_match or p.loop)
+            self.d.ranked_card_evidence.return_value = SCORE_CARD
+            p.tick()
+            with self.assertRaises(Halt):
+                p.guard()
+            self.assertFalse(p.settled_pages.retry)
+            p.settled_pages.ranked_lobby = ranked
+            p.tick()
+            self.assertTrue(p.stop.is_set())
+            self.assertIn('未匹配', p.status)
+            self.d.keys.add(F8)
+            p.tick()
+            self.assertFalse(p.finished or self.d.queues or self.d.plays)
+
+    def test_lobby_only_on_any_other_page_exits_without_input(self):
+        self.boot('lobby-only')
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.d.settle.assert_not_called()
+        self.assertFalse(self.d.queues or self.d.plays)
+
     def test_practice_cap_counts_down_even_without_match_receipt(self):
         self.boot('practice-two')
         self.p.tick()
@@ -428,6 +454,15 @@ class Screens(unittest.TestCase):
         self.assertTrue(step())
         self.assertTrue(progress.ranked_lobby)
         self.d.tap.assert_not_called()
+
+    def test_lobby_only_never_retries_even_after_long_delay(self):
+        progress = SettlementProgress(retry=False)
+        progress.visual_card = SCORE_CARD
+        self.d.ranked_card_evidence = Mock(return_value=SCORE_CARD)
+        for t in (100, 103, 107):
+            with patch('controller.time.perf_counter', return_value=t):
+                self.assertFalse(self.d.settle_once(Mock(), Mock(), 'enemy', progress))
+        self.d.tap.assert_called_once()
 
     def test_ranked_rechecks_both_frames_before_matching_and_after_settlement(self):
         self.competitive.return_value = self.ranked_button.return_value = True

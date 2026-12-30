@@ -172,6 +172,9 @@ class RankedScore(unittest.TestCase):
             view.read.side_effect = frames
             return ranked_score(view, object(), winner)
         self.assertEqual(locate([close, title, points]), (799, 704))
+        loss = [('失败', (801, 218))]
+        self.assertEqual(locate([close, loss, points], 'enemy'), (799, 704))
+        self.assertIsNone(locate([close, loss, points], 'player'))
         for outcome in ('enemy', 'draw', None):
             self.assertIsNone(locate([close, title, points], outcome))
         for frames in (

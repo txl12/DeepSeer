@@ -303,8 +303,9 @@ def result_panel(view, image, rgb, winner=None):
 
 
 def ranked_score(view, image, winner):
-    """Return only the centered dismissal on the observed ranked victory card."""
-    if winner != 'player':
+    """Return only the centered dismissal on a verified ranked score card."""
+    verdict = {'player': '胜利', 'enemy': '失败'}.get(winner)
+    if not verdict:
         return None
     # The dim battle underneath still shows the turn counter. Check the
     # foreground card only, including the score line above the close prompt.
@@ -319,7 +320,7 @@ def ranked_score(view, image, winner):
         return xy
 
     close = line((665, 655, 935, 755), 2, None, '点击屏幕关闭', (800, 704))
-    if not close or not line((655, 145, 945, 300), .35, 185, '胜利', (800, 215)):
+    if not close or not line((655, 145, 945, 300), .35, 185, verdict, (800, 215)):
         return None
     if not line((590, 570, 1010, 634), 1, None, r'王者[0-9]{1,4}分', (800, 605)):
         return None

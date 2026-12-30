@@ -1221,7 +1221,7 @@ class Desktop:
             else:
                 # Re-read even previously sent pages; sending DOWN is not an
                 # acknowledgement. Ambiguous screens never authorize input.
-                if progress.ranked and winner == 'player':
+                if progress.ranked and winner in ('player', 'enemy'):
                     first = result_dialog(self.view, image, rgb, winner, ranked=True)
                     second = vision.ranked_score(self.view, image, winner)
                 else:

@@ -1241,8 +1241,9 @@ class Desktop:
         # Keep the entire two-line label. Do not retry around a conflicting word.
         box = (1340, 594, 1456, 697)
         self.ranked_reading = ''
-        for scale, cutoff in ((1, 182), (.75, 152), (1.5, 208), (2, 180)):
-            lines = self.view.read(image, box, scale, cutoff, preserve_text=True, blue=True)
+        # Lower cutoffs added the diagonal gold rim to the last OCR line.
+        for scale in (.75, 1.5):
+            lines = self.view.read(image, box, scale, 182, preserve_text=True, blue=True)
             if ranked_label(lines):
                 return True
             if lines:

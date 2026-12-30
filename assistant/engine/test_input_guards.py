@@ -2,9 +2,9 @@
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from controller import F8, Pilot, WindowInput
+from controller import Desktop, F8, F9, Pilot, WindowInput
 from test_autobattle import FakeDesktop, draft, fight
 
 
@@ -102,6 +102,25 @@ class InputGuards(unittest.TestCase):
         self.assertFalse(self.pilot.confirmed)
         self.observe(msg, dict(type='stop'))
         self.assertEqual(len(self.pilot.confirmed), 1)
+
+    def test_short_f8_after_pause_can_resume_but_stale_edge_cannot(self, sleep):
+        self.observe(*fight('pass'))
+        self.pilot.tick()
+        edges = {F8: 1}
+        self.desk.u = Mock()
+        self.desk.u.GetAsyncKeyState.side_effect = lambda vk: edges.pop(vk, 0)
+        self.desk.down = lambda vk: Desktop.down(self.desk, vk)
+        self.pilot.pause('F9')
+        self.pilot.tick()
+        self.assertTrue(self.pilot.paused)
+        edges.update({F8: 1, F9: 1})
+        self.pilot.tick()
+        self.pilot.tick()
+        self.assertTrue(self.pilot.paused)
+        edges[F8] = 1
+        self.pilot.tick()
+        self.assertFalse(self.pilot.paused)
+        self.assertFalse(self.desk.messages)
 
     def test_f8_cannot_rebind_an_active_session_to_a_different_hwnd(self, sleep):
         self.observe(*fight('pass'))

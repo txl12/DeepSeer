@@ -1123,8 +1123,9 @@ class Desktop:
         self.notice = GapNotice(u)
 
     def down(self, vk):
-        # Also notice a short stop key press between two image captures.
-        return bool(self.u.GetAsyncKeyState(vk) & (0x8001 if vk == F9 else 0x8000))
+        # Pause samples F8 once to discard pre-pause edges. A new short press
+        # between ticks can then resume only the same foreground game window.
+        return bool(self.u.GetAsyncKeyState(vk) & (0x8001 if vk in (F8, F9) else 0x8000))
 
     def window(self):
         u = self.u

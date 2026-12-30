@@ -433,12 +433,22 @@ def timeout_draft_geometry(rgb):
 
 def starter_timeout_dialog(view, image, rgb):
     """The exact two-line notice seen as lineup started and over round one."""
+    return _carried_notice(view, image, rgb, (
+        ('你由于超时没有选择自己的首发精灵,我们随机帮你选择了首发', (799, 439)),
+        ('精灵!', (792, 467))), None)
+
+
+def late_ban_dialog(view, image, rgb):
+    """The ban notice can still obscure combat after a missed draft."""
+    return _carried_notice(view, image, rgb, (
+        (unicodedata.normalize('NFKC', _TIMEOUT_BAN), (792, 453)),), 188)
+
+
+def _carried_notice(view, image, rgb, body, body_threshold):
     if not timeout_draft_geometry(rgb):
         return None
     for box, scale, threshold, expected in (
-            (_TIMEOUT_BODY, 1, None, (
-                ('你由于超时没有选择自己的首发精灵,我们随机帮你选择了首发', (799, 439)),
-                ('精灵!', (792, 467)))),
+            (_TIMEOUT_BODY, 1, body_threshold, body),
             (_TIMEOUT_TITLE, 2, 175, (('提示', (800, 286)),)),
             (_TIMEOUT_BUTTON, 2, None, (('确认', (799, 609)),))):
         rows = view.read(image, box, scale, threshold, preserve_text=True)

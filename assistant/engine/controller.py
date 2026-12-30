@@ -1440,6 +1440,7 @@ class Desktop:
                 if xy is None:
                     progress.ranked_lobby = bool(lobby_mode)
                     self.starter_notice_sent = False
+                    self.ban_notice_sent = False
                     return True  # Both frames verified lobby; queue rechecks OCR.
                 attempt = progress.attempts.get(page)
                 if attempt:
@@ -1550,27 +1551,36 @@ class Desktop:
         raise Halt()
 
     starter_notice_sent = False
+    ban_notice_sent = False
 
     def handle_starter_notice(self, image, guard, note):
         """A previous phase's informational modal may survive into combat."""
-        first = vision.starter_timeout_dialog(self.view, image, pixels(image))
+        return (self.acknowledge_notice(image, guard, note, 'starter')
+                or self.acknowledge_notice(image, guard, note, 'ban'))
+
+    def acknowledge_notice(self, image, guard, note, phase):
+        detect, field, label = {
+            'starter': (vision.starter_timeout_dialog, 'starter_notice_sent', '首发'),
+            'ban': (vision.late_ban_dialog, 'ban_notice_sent', '禁用'),
+        }[phase]
+        first = detect(self.view, image, pixels(image))
         guard()
         if not first:
             return False
-        if self.starter_notice_sent:
+        if getattr(self, field):
             return True
         time.sleep(.12)
         current = self.frame(guard)
-        second = vision.starter_timeout_dialog(self.view, current, pixels(current))
+        second = detect(self.view, current, pixels(current))
         guard()
         if not second or not same_button(first, second):
             return True
 
         def claim():
-            self.starter_notice_sent = True
+            setattr(self, field, True)
 
         self.tap(second, guard, claim)
-        note('首发超时提示已发送一次确认，重新核实当前页面')
+        note(f'{label}超时提示已发送一次确认，重新核实当前页面')
         return True
 
     def starter_board(self, image):
@@ -1617,7 +1627,10 @@ class Desktop:
                 if state[0] == 'notice':
                     if not same_button(state[1], previous[1]):
                         return True
-                    self.tap(state[1], guard, claim)
+                    def record_ban():
+                        self.ban_notice_sent = True
+                        claim()
+                    self.tap(state[1], guard, record_ban)
                     note('已发送一次禁用超时通知确认，等待真实首发棋盘')
                     return True
                 acknowledge()

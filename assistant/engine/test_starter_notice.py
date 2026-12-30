@@ -100,6 +100,28 @@ class StarterNoticeTests(unittest.TestCase):
         self.desktop.tap.assert_called_once()
         self.assertEqual(self.desktop.tap.call_args.args[:2], ((801, 608), self.guard))
 
+    def test_ban_and_starter_can_survive_as_two_distinct_notices(self):
+        self.first.lines[BODY] = self.second.lines[BODY] = [(' '.join(TEXT), (792, 453))]
+        self.assertTrue(self.handle())
+        self.assertTrue(self.handle())
+        self.desktop.tap.assert_called_once()
+        self.assertTrue(self.desktop.ban_notice_sent)
+        self.assertFalse(self.desktop.starter_notice_sent)
+        self.first = notice()
+        self.desktop.frame.return_value = notice()
+        self.assertTrue(self.handle())
+        self.assertTrue(self.desktop.starter_notice_sent)
+        self.assertEqual(self.desktop.tap.call_count, 2)
+
+    def test_ban_requires_exact_text_and_same_kind_twice(self):
+        for text in (TEXT + '购买', TEXT.replace('，', '/'), TEXT[:-1]):
+            self.first.lines[BODY] = [(text, (792, 453))]
+            self.assertFalse(self.handle())
+        self.first.lines[BODY] = [(TEXT, (792, 453))]
+        self.assertTrue(self.handle())  # different second frame
+        self.assertFalse(self.desktop.ban_notice_sent)
+        self.desktop.tap.assert_not_called()
+
     def test_second_frame_change_blocks_tap_and_does_not_claim(self):
         self.second.lines[BUTTON] = [('确认', (808, 609))]
         self.assertTrue(self.handle())

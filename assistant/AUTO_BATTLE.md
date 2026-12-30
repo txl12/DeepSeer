@@ -34,7 +34,13 @@
 
 ## 如何核对操作
 
-灰色技能格有时仍可用。助手会核对当前精灵、技能 ID 和槽位，要求该技能在实况和模型的合法动作列表中各出现一次。普通技能 PP 耗尽时不会点击。第五技能若在技能目录中标明 PP 上限为 0，则允许在 PP 为 0 时使用。若目录缺少上限，只有圣光莫妮卡（3711）第五格的技能 38319 可按此例外处理。
+灰色技能格有时仍可用。助手会核对当前精灵、技能 ID 和槽位，要求该技能在实况和模型的合法动作列表中各出现一次。普通技能 PP 耗尽时不会点击。仅第五格可能使用零 PP 例外，本地库明确给出正上限时仍会拒绝。若 SeerAPI 索引覆盖该技能，必须同时匹配所属精灵。未覆盖时沿用本地上限，缺少上限时保留圣光莫妮卡（3711）第五格技能 38319 的兼容规则。
+
+在运行包里执行 `Refresh-Catalog.cmd` 可以更新索引。它只读取随包数据库的静态技能定义，向 SeerAPI v2 查询公开编号。刷新成功后重启助手生效。下载失败时保留原缓存，删除 `.autobattle/seerapi-v2.json` 后重启即可回到本地规则。对战中不会查询外部 API。
+
+只有两类缺报可额外进入技能校验。回合结束时双方同时缺少能力等级，或已核实对手换入且只缺新对手的能力等级和状态。助手还会核实双方存活、队伍顺序、五个技能的编号与 PP。换宠和药品不能使用这两种例外。
+
+空闲时，回合号连续两次与对局数据相符且区域像素相同，助手会暂时跳过重复 OCR，最多 1.6 秒后重读。画面变化、回合差异和待执行操作仍触发实时检查。
 
 - 模型使用当前快照中的精灵、药品、合法动作及技能 PP。每次选人确认前检查弹窗正文。换宠按六只精灵的顺序和体力定位头像。只在回合、面板和目标均核实后尝试双击。如果仍停留在同一回合的精灵栏，且没有收到等待或结算事件，依次重试上滑和双击。药品上滑前需要核实唯一名称，重试前还会核对位置和回合。
 - 画面仍在播放上一回合动画时，等待它追上当前建议。等待期间和没有新快照时，助手继续识别画面回合号。连续两帧确认画面领先后，显示画面及数据回合，拦截旧动作和迟到的推演。录制器未补齐信息时，无法仅靠回合号推断状态。
@@ -71,11 +77,11 @@ foreach ($file in 'engine/policy.py','engine/reviewer.py','app/worker.py') {
 }
 python -m pip install --no-user --only-binary=:all: --python-version 3.12 --target (Join-Path $package '.vision312') -r assistant\requirements-vision.txt
 if ($LASTEXITCODE -ne 0) { throw '识别组件未装好' }
-foreach ($name in 'advise','autobattle','controller','control_panel','panel_info','medicine_icons','vision','policy','reviewer','check_mouse') {
+foreach ($name in 'advise','autobattle','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse') {
     Copy-Item -LiteralPath "assistant\engine\$name.py" -Destination (Join-Path $package 'engine')
 }
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
-Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\AUTO_BATTLE.md -Destination $package
+Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\Refresh-Catalog.cmd,assistant\AUTO_BATTLE.md -Destination $package
 ```
 ## 2026-12-30: 焦点恢复与练习赛专用面板
 

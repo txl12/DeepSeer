@@ -1,6 +1,6 @@
 # SeerAPI 与 OpenSeer 选型
 
-优先做静态资料对照，再评估第二套模拟器。第一步不需要训练模型。
+助手使用 [SeerAPI v2](https://github.com/txl12/seerapi/tree/v2) 的公开资料校验零 PP 第五技能。[OpenSeer](https://github.com/txl12/OpenSeer) 保留为独立的离线模拟候选。两者均已 Fork，当前助手继续使用原有模型。
 
 | 要解决的问题 | 项目 | 边界 |
 | --- | --- | --- |
@@ -9,11 +9,23 @@
 | 确认本局谁上场、哪个技能能用 | [DeepSeer 的识别流程](../assistant/RECOGNITION.md) | 当前槽位、剩余 PP 和结果需要实况快照及回执。图鉴不能补回缺失的回合。 |
 | 离线 6 对 6 对战、比较策略和训练 | [hmty-CHEN/OpenSeer](https://github.com/hmty-CHEN/OpenSeer) | 作者标明一次性发布，后续机制可能变化。建议独立运行并记录数据版本。 |
 
-## 实例核对
+## SeerAPI v2 的更新与核对
 
-[圣光莫妮卡](https://api.seerapi.com/v1/pet/3711)的技能表中，编号 38319 的 `is_fifth` 为真。[王·圣语空心](https://api.seerapi.com/v1/skill/38319)的 `max_pp` 为 0，威力为 160。零上限与普通技能 PP 耗尽要分别处理。是否可以使用仍由本局技能栏、两份合法动作和界面回合共同决定。
+[更新脚本](../assistant/Refresh-Catalog.cmd)调用[本地索引模块](../assistant/engine/seer_catalog.py)。先从安装包的 `moves` 表取出所有零上限技能，再加入三个已知候选编号，兼容尚未收录它们的老版本。范围之外的新技能需要更新本地库后再次刷新。
 
-[DeepSeer 的模拟器建库脚本](../sim/scripts/setup_data.py)已经使用 SeerAPI 的公开资料。[助手](../assistant/engine/policy.py)从配套本地数据库读名称。建议离线按编号核对第五技能和 PP 上限。在确认差异前保留原库，避免对战中等待网络。只查询公开编号，不上传对局信息。
+1. 更新前后核对[快照版本](https://api.seerapi.com/v2/metadata)，跨版本、批次不完整或请求失败时保留旧文件。
+2. 在[技能数据](https://api.seerapi.com/v2/skill?ids=37460&ids=38319&ids=38387&limit=3)中核对 `max_pp` 和 `learned_by_pets`，再由[精灵数据](https://api.seerapi.com/v2/pet?ids=3711&ids=4661&ids=4901&limit=3)核对技能编号和 `is_fifth`。[v2 模型](https://github.com/SeerAPI/seerapi/blob/fcc27395330c5504777377570348e56dbef2f5bf/packages/seerapi-models/seerapi_models/pet/pet.py)使用 `skills`，线上测试版返回 `skill`，两种字段均可读取。
+3. 助手启动时读取缓存。匹配到的记录只用于核对技能归属和上限，实际决策仍需本局槽位、剩余 PP、双方合法动作列表及画面回合。执行结果由[后续回执](../assistant/AUTO_BATTLE.md#如何核对操作)核实。
+
+快照 `002ef500bf54` 中，本地 12 个零上限候选有 3 组通过双向核对。
+
+| 精灵 | 第五技能 |
+| --- | --- |
+| 圣光莫妮卡 3711 | 王·圣语空心 38319 |
+| 无为觉者 4661 | 无相谛 37460 |
+| 特维耶 4901 | 枪火革命 38387 |
+
+圣光莫妮卡的另一个第五技能 32519 不在此表内。普通技能 PP 用尽不能按此规则放行。更新器只查询公开技能和精灵编号，不读取对局、队伍或账号数据。
 
 ## OpenSeer 的最小评估
 

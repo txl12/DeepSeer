@@ -23,6 +23,7 @@ class Plan:
     actor: int = 0
     server_round: int = 0
     roster: tuple = ()
+    bench_hint: int = 0
 
     @property
     def key(self):
@@ -51,6 +52,13 @@ def team_slots(battle):
             return None
     return {p['pet_id']: i for i, p in enumerate(bench, 1)
             if p['hp'] > 0 and p['pet_id'] != player['pet_id']}
+
+
+def bench_hint(player, slot):
+    # A KO with a known HP cap can remain visible. Only 0/0 rows indicated
+    # removal in the observed client. OCR must confirm a shifted position.
+    removed = sum(row['max_hp'] == 0 for row in player['bench_hp'][:slot-1])
+    return slot - removed if removed else 0
 
 
 def confirmed_short_draft(data, source):
@@ -369,7 +377,8 @@ def battle_plan(battle, result, *, pp_caps=None, fifths=None, reasons=None):
         # button must be resolved by ID from the UI layout, never by list index.
         slot = target
     return Plan(battle['battle_id'], phase, turn, kind, (target,), (slot,),
-                best.get('label', kind), player['pet_id'], server)
+                best.get('label', kind), player['pet_id'], server,
+                bench_hint=bench_hint(player, slot) if kind == 'switch' else 0)
 
 
 def plan_for(msg, result, *, pp_caps=None, fifths=None, reasons=None):

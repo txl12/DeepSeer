@@ -1888,13 +1888,34 @@ class Desktop:
         note('精灵栏未打开，未点击头像')
         return False
 
+    def verify_bench_slot(self, plan, guard, note):
+        for frame_index in range(2):
+            if frame_index:
+                time.sleep(.08)
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if (vision.timeout_draft_geometry(rgb) or bar(rgb) != 'bench'
+                    or not self.same_round(image, plan, guard, note)):
+                return False
+            rows = self.view.read(image, (5, 705, 1318, 869), 2, preserve_text=True)
+            guard()
+            if vision.bench_name_slot(rows, plan.label) != plan.bench_hint:
+                note('精灵栏重排，目标名字或位置未核实，停止本次换宠')
+                return False
+        return True
+
     def switch_pet(self, plan, guard, claim, note):
         # Only this job may retry. Waiting, a new snapshot, F9 or lost focus
         # invalidates guard(), even in the middle of a press or drag.
-        xy = (75 + 219 * (plan.slots[0]-1), 773)
+        slot = plan.bench_hint or plan.slots[0]
+        xy = (75 + 219 * (slot-1), 773)
         for attempt, gesture in enumerate(('双击', '上滑', '双击')):
             if attempt:
                 time.sleep(.46)
+            if plan.bench_hint:
+                if not self.verify_bench_slot(plan, guard, note):
+                    return
+            elif attempt:
                 image = self.frame(guard)
                 if bar(pixels(image)) != 'bench':
                     return
@@ -1922,7 +1943,7 @@ class Desktop:
                     note('纯句柄无法确认上滑，等待复核后重试双击')
                     continue
             prefix = f'重试 {attempt}/2 · ' if attempt else ''
-            note(f'{prefix}已{gesture} {plan.label} 第 {plan.slots[0]} 格头像，等待回执')
+            note(f'{prefix}已{gesture} {plan.label} 第 {slot} 格头像，等待回执')
         time.sleep(.55)
         if bar(pixels(self.frame(guard))) == 'bench':
             note('换宠重试已达上限，未确认切换，等待新建议')

@@ -199,6 +199,26 @@ def clean(text):
     return ''.join(ch for ch in unicodedata.normalize('NFKC', text) if ch.isalnum())
 
 
+def bench_name_slot(lines, label):
+    """Exact name in the bench caption row, never a substring or an HP label."""
+    if not isinstance(label, str) or not label.startswith('换 '):
+        return None
+    def normalize(value):
+        return ''.join(unicodedata.normalize('NFKC', value).split())
+    name = normalize(label[2:])
+    if not name or name.startswith('#'):
+        return None
+    matches = [(x, y) for text, (x, y) in lines if normalize(text) == name]
+    if len(matches) != 1:
+        return None
+    x, y = matches[0]
+    if abs(y - 839) <= 11:
+        for i in range(6):
+            if abs(x - (132 + 219*i)) <= 45:
+                return i + 1
+    return None
+
+
 def visible_round(lines):
     text = ''.join(t for t, _ in lines)
     match = re.fullmatch(r'第([1-9][0-9]{0,2})回合', text)

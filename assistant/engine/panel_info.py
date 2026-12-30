@@ -1,7 +1,7 @@
 """Read-only panel text. Never render recorder labels, account data or raw errors."""
 import unicodedata
 
-from autobattle import FIELDS, decision_round, plan_for, positive, team_slots
+from autobattle import FIELDS, bench_hint, decision_round, plan_for, positive, team_slots
 from vision import ITEM_NAMES
 
 
@@ -94,6 +94,8 @@ def _advice(battle, result, pets, moves):
     elif kind == 'switch':
         try:
             slot = (team_slots(battle) or {}).get(target, '?')
+            if positive(slot) and bench_hint(live['current']['player'], slot):
+                slot = '?'
         except (AttributeError, TypeError, KeyError):
             slot = '?'
         choice = f'换宠{slot}格 {_name(pets, target, 14)}'

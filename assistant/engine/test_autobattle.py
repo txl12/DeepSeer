@@ -16,7 +16,9 @@ from vision import practice_banner, ranked_button, visible_round, draft_question
 
 def fight(kind='skill', phase='fight', **fields):
     act = dict(action_type=kind, **(fields or {'skill_id': 14}))
-    roster = [dict(pet_id=i, hp=0 if i == 2 else 10, max_hp=0 if i == 2 else 10)
+    # The normal gesture fixtures retain all six tiles, including a KO.
+    # Reflow after 0/0 is exercised separately in test_compact_bench.
+    roster = [dict(pet_id=i, hp=0 if i == 2 else 10, max_hp=10)
               for i in range(1, 7)]
     pet = dict(**roster[0], bench_hp=roster, stages=[], statuses=[],
                skills=[dict(id=10+i, pp=2) for i in range(5)])

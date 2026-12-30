@@ -190,6 +190,57 @@ class PracticeLoop(unittest.TestCase):
             self.assertFalse(self.d.queues)
             self.d.settle.assert_not_called()
 
+    def test_two_ranked_only_then_stop_after_lobby_even_on_f8(self):
+        self.boot('ranked-two')
+        p = self.p
+        self.assertTrue(p.ranked_loop and p.settled_pages.ranked)
+        self.assertIn('影响段位', p.status)
+        for index, winner in enumerate(('player', 'enemy'), 1):
+            p.tick()
+            p.tick()
+            self.assertEqual(p.queue_claims, index)
+            self.assertEqual(self.d.queues, ['ranked-loop'] * index)
+            self.send(*pair(index, draft))
+            self.assertIsNone(p.practice_bid)
+            p.tick()
+            self.send(*pair(index))
+            p.tick()
+            self.send(*pair(index, winner=winner))
+            self.assertFalse(p.stop.is_set())
+            p.tick()
+        self.assertTrue(p.stop.is_set())
+        self.assertIn('两局排位赛结算完成', p.status)
+        self.assertFalse(p.auto_next or p.queue_match)
+        self.assertEqual(p.finished, {1, 2})
+        self.d.keys.add(F8)
+        for _ in range(4):
+            p.tick()
+        self.assertEqual(self.d.queues, ['ranked-loop'] * 2)
+        self.assertEqual(self.d.settle.call_count, 2)
+
+    def test_ranked_two_revokes_changed_mode_before_down(self):
+        self.boot('ranked-two')
+        def switch_during_ocr(guard, note, mode, *, claim):
+            guard()
+            self.p.queue_match = self.p.next_mode = 'practice-match'
+            guard()
+            self.fail('changed mode was allowed to press')
+        self.d.queue_once = switch_during_ocr
+        with self.assertRaises(Halt):
+            self.p.tick()
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertEqual(self.p.queue_claims, 0)
+
+    def test_ranked_two_lost_receipt_never_retries(self):
+        self.boot('ranked-two')
+        self.p.tick()
+        self.p.queued_until = time.perf_counter() - 1
+        self.p.tick()
+        self.p.tick()
+        self.assertTrue(self.p.stop.is_set())
+        self.assertEqual(self.d.queues, ['ranked-loop'])
+
     def test_explicit_ranked_loop_binds_its_queue_and_pauses_on_f9(self):
         self.boot('ranked-loop')
         for bid in (7, 8):

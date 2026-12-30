@@ -101,8 +101,9 @@ class Pilot:
         self.practice_panel = queue_match in ('practice-panel', 'practice-panel-manual')
         self.manual_first = queue_match in ('panel', 'practice-panel-manual')
         self.panel_mode = queue_match == 'panel' or self.practice_panel
-        self.ranked_loop = queue_match == 'ranked-loop'
-        self.queue_limit = 2 if queue_match == 'practice-two' else None
+        self.ranked_loop = queue_match in ('ranked-loop', 'ranked-two')
+        self.limited_mode = {'practice-two': 'practice-match', 'ranked-two': 'ranked-loop'}.get(queue_match)
+        self.queue_limit = 2 if self.limited_mode else None
         self.queue_claims = 0
         self.single_practice = queue_match == 'practice-match'
         self.match_name = '排位赛' if self.ranked_loop else '练习赛'
@@ -154,6 +155,7 @@ class Pilot:
         mode = (f'{self.loop_name}赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
         self.note('仅退出已核实的积分页，不匹配、不出招，F9 取消' if self.lobby_only else
+                  '排位赛限两局 · 影响段位和积分，F9 暂停' if self.queue_limit and self.ranked_loop else
                   '练习赛限两局 · 仅清理启动时的旧排位积分页，不匹配排位，F9 暂停' if self.queue_limit else
                   '练习赛专用面板，请手动开始首局练习赛' if self.practice_panel and self.manual_first else
                   '练习赛专用自动面板，等待游戏窗口' if self.practice_panel else
@@ -664,14 +666,19 @@ class Pilot:
             self.suspend_focus()
             raise Halt()
 
+    def queue_blocked(self):
+        # Both the menu entry and the final guard before DOWN must agree
+        # with the original launch mode and unspent matching budget.
+        return self.queue_limit is not None and (
+            self.queue_claims >= self.queue_limit or self.queue_match != self.limited_mode
+            or self.next_mode != self.limited_mode)
+
     def guard(self, job=None):
         self.check_window()
         if self.lobby_only:
             raise Halt()
         if job is None:
-            if self.queue_limit and (self.queue_claims >= self.queue_limit
-                                     or self.queue_match != 'practice-match'
-                                     or self.next_mode != 'practice-match'):
+            if self.queue_blocked():
                 raise Halt()
             if self.started or not self.queue_match or (self.panel_mode and not self.auto_next):
                 raise Halt()
@@ -749,7 +756,7 @@ class Pilot:
         self.queued_until = time.perf_counter() + 150
         self.queue_match = False
         if self.queue_limit:
-            self.note(f'练习赛匹配已发送 {self.queue_claims}/{self.queue_limit}，等待回执')
+            self.note(f'{self.match_name}匹配已发送 {self.queue_claims}/{self.queue_limit}，等待回执')
 
     def settle(self):
         deadline = self.settle_until
@@ -779,10 +786,10 @@ class Pilot:
                     if self.queue_limit and self.queue_claims >= self.queue_limit:
                         self.auto_next = self.queue_match = False
                         self.stop.set()
-                        self.note('两局练习赛结算完成，停止自动下一局')
+                        self.note(f'两局{self.match_name}结算完成，停止自动下一局')
                         return
                     self.queue_match = self.next_mode
-                if self.queue_limit and self.settled_pages.ranked_lobby:
+                if self.limited_mode == 'practice-match' and self.settled_pages.ranked_lobby:
                     self.pause('已退出旧排位积分页，大厅只有排位，出现练习赛匹配后按 F8')
                     return
                 self.note(f'已返回{self.match_name}大厅，重新核对匹配按钮')
@@ -863,12 +870,10 @@ class Pilot:
         if self.recover_ranked_card():
             return
         if self.queue_match and not self.started:
-            if self.queue_limit and (self.queue_claims >= self.queue_limit
-                                     or self.next_mode != 'practice-match'
-                                     or self.queue_match != 'practice-match'):
+            if self.queue_blocked():
                 self.queue_match = self.auto_next = False
                 self.stop.set()
-                self.note('练习赛次数或模式不符，已停止匹配')
+                self.note(f'{self.match_name}次数或模式不符，已停止匹配')
                 return
             try:
                 if self.loop:

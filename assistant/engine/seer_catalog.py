@@ -133,4 +133,4 @@ if __name__ == '__main__':
         stamp, count = refresh(root, candidates(root))
     except Exception as exc:
         raise SystemExit(f'SeerAPI refresh failed ({type(exc).__name__}: {exc}). Previous cache kept.')
-    print(f'SeerAPI v2 {stamp[:12]}: {count} verified zero-PP fifth skills. Restart assistant to use.')
+    print(f'SeerAPI v2 {stamp[:12]}: {count} verified zero-PP fifth skills. Run Reload-Actions.cmd or restart the assistant to apply.')

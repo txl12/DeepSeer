@@ -25,6 +25,16 @@
 
 建议先启动助手，等小窗就绪再登录游戏。已进入竞技池后才重启助手可能错过己方 12 只精灵的名单，届时需手动选人。请让“赛尔号”Unity 客户端保持前台，游戏内容区为 1600×900。按 **F9** 明确暂停。切走游戏会暂停输入，练习赛面板在原窗口重新获得焦点后可能自动恢复。回到原游戏窗口后按住 **F8** 片刻恢复，对局中等待下一条新建议。单局模式在本局结束、断线或切换对局后停止。
 
+## 一次授权与出招重载
+
+首次部署后，用普通权限启动相应模式，例如 `Ranked-Loop.cmd` 或 `Practice-Loop.cmd`，按 Windows 提示授权录制器一次。保持助手小窗和自动操作线程运行。需要暂时接管时按 **F9**，保留小窗。关闭助手、退出 Windows 或重启电脑后，再次启动录制器仍需正常授权。
+
+更新运行包内的出招文件或技能索引后，双击同一目录的 `Reload-Actions.cmd`。它只向已有的普通权限出招线程发送一次重载请求，保留录制器、推理进程、当前模式、开关和 F9 暂停状态。无需再开一个助手。普通建议模式没有出招线程，不接收请求。
+
+- `loaded` 表示已更新。`waiting` 表示已排队，匹配、选人、对局和结算期间会等到空闲再切换。可在 `.autobattle/sports.log` 搜索“出招模块已重载”。即使已按 F9，未结束的对局也不会切换。
+- `failed` 表示加载失败，保留原版本。`offline` 表示没有兼容的出招线程。`unconfirmed` 表示尚未收到回执，请先查看日志。托管停止后未执行的请求不会传到下次启动。
+- 可重载动作规划、回执判断、鼠标操作、画面识别和技能索引。重载入口本身、主循环、模型、录制器和小窗的改动都要等下次完整启动才能生效。
+
 ## 连续排位
 
 关闭旧助手，在进入竞技大厅前启动 `Ranked-Loop.cmd`，再进巅峰圣战的竞技模式。请留出鼠标，保持游戏窗口在前台。连续排位会影响当前账号的段位和积分。要停止自动操作请按 **F9**，确认出现暂停提示。关闭助手可结束本次托管。
@@ -43,7 +53,7 @@
 
 灰色技能格有时仍可用。助手会核对当前精灵、技能 ID 和槽位，要求该技能在实况和模型的合法动作列表中各出现一次。普通技能 PP 耗尽时不会点击。仅第五格可能使用零 PP 例外，本地库明确给出正上限时仍会拒绝。若 SeerAPI 索引覆盖该技能，必须同时匹配所属精灵。未覆盖时沿用本地上限，缺少上限时保留圣光莫妮卡（3711）第五格技能 38319 的兼容规则。
 
-在运行包里执行 `Refresh-Catalog.cmd` 可以更新索引。它只读取随包数据库的静态技能定义，向 SeerAPI v2 查询公开编号。刷新成功后重启助手生效。下载失败时保留原缓存，删除 `.autobattle/seerapi-v2.json` 后重启即可回到本地规则。对战中不会查询外部 API。
+在运行包里执行 `Refresh-Catalog.cmd` 可以更新索引。它只读取随包数据库的静态技能定义，向 SeerAPI v2 查询公开编号。刷新成功后运行 `Reload-Actions.cmd`，或在下次启动助手时生效。下载失败时保留原缓存，删除 `.autobattle/seerapi-v2.json` 后重载即可回到本地规则。对战中不会查询外部 API。
 
 只有两类缺报可额外进入技能校验。回合结束时双方同时缺少能力等级，或已核实对手换入且只缺新对手的能力等级和状态。助手还会核实双方存活、队伍顺序、五个技能的编号与 PP。换宠和药品不能使用这两种例外。
 
@@ -84,11 +94,11 @@ foreach ($file in 'engine/policy.py','engine/reviewer.py','app/worker.py') {
 }
 python -m pip install --no-user --only-binary=:all: --python-version 3.12 --target (Join-Path $package '.vision312') -r assistant\requirements-vision.txt
 if ($LASTEXITCODE -ne 0) { throw '识别组件未装好' }
-foreach ($name in 'advise','autobattle','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse') {
+foreach ($name in 'advise','autobattle','action_reload','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse') {
     Copy-Item -LiteralPath "assistant\engine\$name.py" -Destination (Join-Path $package 'engine')
 }
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
-Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Ranked-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\Refresh-Catalog.cmd,assistant\AUTO_BATTLE.md -Destination $package
+Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Ranked-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\Refresh-Catalog.cmd,assistant\Reload-Actions.cmd,assistant\AUTO_BATTLE.md -Destination $package
 ```
 ## 2026-12-30: 焦点恢复与练习赛专用面板
 
@@ -102,7 +112,7 @@ Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd
 
 单次练习与连续练习使用相同入口核验：两次读取竞技大厅标记、练习赛标签和可读倒计时（大于 15 秒），任一步骤不符都不点击。练习模式不切排位。
 
-选人可以自动完成，确认另算。BP 可自动确认的完整问句必须先用真实练习画面核实，按禁用、首发、出战分别登记；按钮在连续两帧布局及原始正文一致时最多按一次，随后等阶段回执。当前三个阶段没有带实图依据的完整问句，助手会提示手动确认并继续等回执。历史单测里的“确定禁用吗”和阵容问句只是夹具，不是线上授权或实测记录。胜负结算的既有单按钮流程不变，未知平局二次弹窗仍不点。
+选人与确认分别判断。禁用和首发已登记实机核对过的完整问句。只有当前阶段、弹窗布局和完整正文在连续两帧都符合要求才点一次确认，随后等待阶段回执。出战确认和其他未核实的问句仍需手动处理。未知平局二次弹窗不会自动点击。
 
 ## 结算输入回执与限次重试
 

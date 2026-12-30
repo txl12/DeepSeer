@@ -302,7 +302,31 @@ def result_panel(view, image, rgb, winner=None):
     return result_return([*title, *prompt])
 
 
-def result_dialog(view, image, rgb, winner):
+def ranked_score(view, image, winner):
+    """Return only the centered dismissal on the observed ranked victory card."""
+    if winner != 'player':
+        return None
+    # The dim battle underneath still shows the turn counter. Check the
+    # foreground card only, including the score line above the close prompt.
+    def line(box, scale, threshold, pattern, center):
+        rows = view.read(image, box, scale, threshold, preserve_text=True)
+        if len(rows) != 1:
+            return None
+        text, xy = rows[0]
+        if (not _inside(xy, box) or any(abs(a-b) > 20 for a, b in zip(xy, center))
+                or not re.fullmatch(pattern, ''.join(text.split()))):
+            return None
+        return xy
+
+    close = line((665, 655, 935, 755), 2, None, '点击屏幕关闭', (800, 704))
+    if not close or not line((655, 145, 945, 300), .35, 185, '胜利', (800, 215)):
+        return None
+    if not line((590, 570, 1010, 634), 1, None, r'王者[0-9]{1,4}分', (800, 605)):
+        return None
+    return close
+
+
+def result_dialog(view, image, rgb, winner, *, ranked=False):
     """Accept only a verified winner-specific notice with one central button."""
     # With the defeat notice, 1x OCR misreads the comma as a stroke.
     prompts = {'player': (1, '恭喜你获得了胜利'), 'enemy': (2, '很遗憾，你战败了')}
@@ -327,15 +351,18 @@ def result_dialog(view, image, rgb, winner):
             return None
         text, xy = rows[0]
         # Keep punctuation, prices and every other non-space character.
-        if (''.join(text.split()) != expected or not _inside(xy, box)
+        if (''.join(text.split()) not in expected or not _inside(xy, box)
                 or any(abs(a-b) > 20 for a, b in zip(xy, center))):
             return None
         return xy
 
     scale, message = prompts[winner]
-    if not single_line((10, 355, 1590, 546), scale, message, (799, 453)):
+    messages = {message}
+    if ranked and winner == 'player':
+        messages.update(('对方认输！你获得胜利！', '对方认输!你获得胜利!'))
+    if not single_line((10, 355, 1590, 546), scale, messages, (799, 453)):
         return None
-    return single_line((685, 575, 915, 648), 2, '确认', (799, 609))
+    return single_line((685, 575, 915, 648), 2, {'确认'}, (799, 609))
 
 
 # A user-provided practice screenshot (2026-12-30 08:22:25) proved this

@@ -290,6 +290,27 @@ class Screens(unittest.TestCase):
         claim.assert_called_once()
         self.d.tap.assert_called_once()
 
+    def test_ranked_notice_then_score_are_distinct_and_need_stable_frames(self):
+        progress = SettlementProgress(ranked=True)
+        def step():
+            return self.d.settle_once(Mock(), Mock(), 'player', progress)
+        with patch('controller.vision.ranked_score', return_value=None) as score:
+            self.result_dialog.return_value = (800, 609)
+            self.assertFalse(step())
+            self.result_dialog.return_value = None
+            score.side_effect = [(800, 704), (816, 704)]
+            self.assertFalse(step())
+            self.d.tap.assert_called_once()
+            score.side_effect = None
+            score.return_value = (800, 704)
+            self.assertFalse(step())
+            self.assertEqual([c.args[0] for c in self.d.tap.call_args_list], [(800, 609), (800, 704)])
+            self.assertEqual(progress.acknowledged, {'战斗结果'})
+            self.competitive.return_value = self.ranked_button.return_value = True
+            self.d.view.read.return_value = [('开始', (1395, 620)), ('匹配', (1395, 670))]
+            self.assertTrue(step())
+            self.assertEqual(progress.acknowledged, {'战斗结果', '结算提示'})
+
     def test_gold_button_fallback_is_only_for_missing_or_partial_text(self):
         ok = [('开始', (1394, 620)), ('匹配', (1395, 670))]
         for first in ([], ok[:1]):

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
-from vision import SIZE, View, result_dialog, result_panel, result_return, unsafe_result
+from vision import SIZE, View, ranked_score, result_dialog, result_panel, result_return, unsafe_result
 
 
 class ResultVision(unittest.TestCase):
@@ -162,6 +162,26 @@ class ResultPanel(unittest.TestCase):
         self.assertTrue(all(type(n) is int for n in operations[-1]))
 
 
+class RankedScore(unittest.TestCase):
+    def test_dismiss_requires_all_three_exact_lines_and_matching_winner(self):
+        close = [('点击屏幕关闭', (799, 704))]
+        title = [('胜 利', (801, 218))]
+        points = [('王者 6 分', (800, 605))]
+        def locate(frames, winner='player'):
+            view = Mock()
+            view.read.side_effect = frames
+            return ranked_score(view, object(), winner)
+        self.assertEqual(locate([close, title, points]), (799, 704))
+        for outcome in ('enemy', 'draw', None):
+            self.assertIsNone(locate([close, title, points], outcome))
+        for frames in (
+                [close, title, []], [close, [('失败', (801, 218))]],
+                [close, title, points + [('购买', (800, 613))]],
+                [[('点击屏幕关闭', (911, 705))]], [[('点击屏幕关闭并再战', (800, 705))]],
+                [close, title, [('王者6分?', (800, 605))]]):
+            self.assertIsNone(locate(frames))
+
+
 class ResultDialog(unittest.TestCase):
     def setUp(self):
         self.image = object()
@@ -198,6 +218,18 @@ class ResultDialog(unittest.TestCase):
         for text in ('战斗失败', '本场比赛为平局', '恭喜你获得了胜利？', '恭喜你获得了胜利再来一局'):
             self.lines[self.message] = [(text, (799, 453))]
             self.assertIsNone(self.locate())
+
+    def test_opponent_concession_only_in_ranked_after_verified_win(self):
+        def ranked(winner):
+            return result_dialog(self.view, self.image, lambda x, y: self.pixels[x, y],
+                                 winner, ranked=True)
+        self.lines[self.message] = [('对方认输！你获得胜利！', (799, 453))]
+        self.assertEqual(ranked('player'), (800, 609))
+        self.assertIsNone(self.locate())
+        self.assertIsNone(ranked('enemy'))
+        for msg in ('对方认输', '确认认输？', '对方认输！你获得胜利！再来一局'):
+            self.lines[self.message] = [(msg, (799, 453))]
+            self.assertIsNone(ranked('player'))
 
     def test_single_defeat_confirmation_only_after_loss(self):
         self.lines[self.message] = [('很 遗 憾 ， 你 战 败 了', (799, 453))]

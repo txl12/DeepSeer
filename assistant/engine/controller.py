@@ -1221,14 +1221,18 @@ class Desktop:
             else:
                 # Re-read even previously sent pages; sending DOWN is not an
                 # acknowledgement. Ambiguous screens never authorize input.
-                panel = result_panel(self.view, image, rgb, winner)
-                dialog = result_dialog(self.view, image, rgb, winner)
-                if bool(panel) == bool(dialog):
-                    page = xy = None
-                elif panel:
-                    page, xy = SETTLE_PAGES[0], panel
+                if progress.ranked and winner == 'player':
+                    first = result_dialog(self.view, image, rgb, winner, ranked=True)
+                    second = vision.ranked_score(self.view, image, winner)
                 else:
-                    page, xy = SETTLE_PAGES[1], dialog
+                    first = result_panel(self.view, image, rgb, winner)
+                    second = result_dialog(self.view, image, rgb, winner)
+                if bool(first) == bool(second):
+                    page = xy = None
+                elif first:
+                    page, xy = SETTLE_PAGES[0], first
+                else:
+                    page, xy = SETTLE_PAGES[1], second
             guard()
             if not page:
                 time.sleep(.20)

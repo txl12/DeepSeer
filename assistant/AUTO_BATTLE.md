@@ -19,10 +19,17 @@
 | `AutoBattle-1600.cmd` 或带参数 `practice` | 尝试一次练习赛匹配。无法确认点击位置时取消匹配 |
 | 双击 `Practice-Loop.cmd` 或运行 `AutoBattle-1600.cmd loop` | 连续匹配练习赛，按 F9 暂停。不会切换到排位赛 |
 | `AutoBattle-1600.cmd ranked` | 尝试一次排位匹配，会影响段位 |
+| `Ranked-Loop.cmd` 或 `AutoBattle-1600.cmd ranked-loop` | 连续排位，会影响段位。仅在明确要重复排位时使用。F9 暂停，F8 恢复 |
 
 只读监听可以单独运行。它检查游戏窗口句柄、前后台、客户区尺寸和系统响应标记，分别汇总历史日志及监听期间新增的操作和回执。不启动游戏、助手或匹配，不发送输入。窗口可响应不能证明游戏收到了某个操作。
 
 建议先启动助手，等小窗就绪再登录游戏。已进入竞技池后才重启助手可能错过己方 12 只精灵的名单，届时需手动选人。请让“赛尔号”Unity 客户端保持前台，游戏内容区为 1600×900。按 **F9** 明确暂停。切走游戏会暂停输入，练习赛面板在原窗口重新获得焦点后可能自动恢复。回到原游戏窗口后按住 **F8** 片刻恢复，对局中等待下一条新建议。单局模式在本局结束、断线或切换对局后停止。
+
+## 连续排位
+
+关闭旧助手，在进入竞技大厅前启动 `Ranked-Loop.cmd`，再进巅峰圣战的竞技模式。请留出鼠标，保持游戏窗口在前台。连续排位会影响当前账号的段位和积分。要停止自动操作请按 **F9**，确认出现暂停提示。关闭助手可结束本次托管。
+
+排位入口要求两帧竞技大厅、金色按钮以及完整的“开始匹配”文字同时成立。出现练习赛标记时会暂停，文字不明确时不点击。收到本次匹配回执才接管，核实胜负并返回排位大厅后才会再次匹配。超时、断线或异常弹窗可能需要手动处理。练习赛、控制面板和默认入口不会切换到连续排位。
 
 ## 连续练习赛
 
@@ -81,7 +88,7 @@ foreach ($name in 'advise','autobattle','controller','control_panel','panel_info
     Copy-Item -LiteralPath "assistant\engine\$name.py" -Destination (Join-Path $package 'engine')
 }
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
-Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\Refresh-Catalog.cmd,assistant\AUTO_BATTLE.md -Destination $package
+Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Ranked-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\Refresh-Catalog.cmd,assistant\AUTO_BATTLE.md -Destination $package
 ```
 ## 2026-12-30: 焦点恢复与练习赛专用面板
 

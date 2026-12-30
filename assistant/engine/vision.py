@@ -55,6 +55,24 @@ def practice_label(lines):
     return remaining > 15
 
 
+def ranked_label(lines):
+    """Require the entire raw OCR crop, in reading order, in the ranked button."""
+    box = (1320, 578, 1472, 716)
+    rows = []
+    for row in lines or ():
+        if not isinstance(row, (tuple, list)) or len(row) != 2 or len(rows) == 2:
+            return False
+        text, xy = row
+        if not isinstance(text, str) or not _inside(xy, box):
+            return False
+        # Only remove whitespace. A timer, punctuation or a second action vetoes it.
+        rows.append((''.join(text.split()), xy[1]))
+    if len(rows) == 1:
+        return rows[0][0] == '开始匹配'
+    return (len(rows) == 2 and rows[0][0] == '开始' and rows[1][0] == '匹配'
+            and rows[0][1] < rows[1][1])
+
+
 def ranked_button(rgb):
     # Requiring gold where the practice countdown would cover the button
     # prevents treating a transient failure to detect the ribbon as ranked.

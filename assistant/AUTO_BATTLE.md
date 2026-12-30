@@ -34,6 +34,7 @@ Windows 的 [IsIconic](https://learn.microsoft.com/zh-cn/windows/win32/api/winus
 | `Practice-Panel.cmd manual` | 打开面板，两个开关默认开启，首局由玩家手动开始练习赛 |
 | `AutoBattle-1600.cmd watch` | 手动开局，助手在收到本局建议后操作鼠标 |
 | `AutoBattle-1600.cmd` 或带参数 `practice` | 尝试一次练习赛匹配。无法确认点击位置时取消匹配 |
+| `Auto-One.cmd` | 从竞技大厅启动，30 秒内切回游戏。连续两帧识别到“练习赛匹配”和有效倒计时则走练习赛，识别到排位“开始匹配”则走排位。**排位会影响段位和积分**。只匹配一次，结算后停止。识别时按 F9 可取消。若模式变化，对应的单局助手会暂停，不会切换到另一种模式重试 |
 | `Practice-One.cmd` 或 `AutoBattle-1600.cmd practice-one` | 双帧核实练习赛和倒计时后最多匹配一次。自动下一局始终关闭，结算返回大厅后停止。遇到排位按钮暂停，缺少匹配回执也不重排 |
 | 练习赛的精灵恢复提示 | 两帧均核实练习赛背景、完整问句、精灵名单及“取消”“确认”后才确认一次。带有价格、消耗文字或无法识别的条目时不确认。单局入口启动时若已有此提示，先等待选人回执或重新核实大厅，已发送的匹配不重复发送 |
 | 双击 `Practice-Loop.cmd` 或运行 `AutoBattle-1600.cmd loop` | 连续匹配练习赛，按 F9 暂停。不会切换到排位赛 |
@@ -129,10 +130,11 @@ foreach ($file in 'engine/policy.py','engine/reviewer.py','app/worker.py') {
 }
 python -m pip install --no-user --only-binary=:all: --python-version 3.12 --target (Join-Path $package '.vision312') -r assistant\requirements-vision.txt
 if ($LASTEXITCODE -ne 0) { throw '识别组件未装好' }
-foreach ($name in 'advise','autobattle','action_reload','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse','client_scale','game_size','game_topmost','occlusion') {
+foreach ($name in 'advise','autobattle','auto_one','action_reload','controller','control_panel','panel_info','medicine_icons','seer_catalog','vision','policy','reviewer','check_mouse','client_scale','game_size','game_topmost','occlusion') {
     Copy-Item -LiteralPath "assistant\engine\$name.py" -Destination (Join-Path $package 'engine')
 }
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
+Copy-Item -LiteralPath assistant\Auto-One.cmd,assistant\Practice-One.cmd,assistant\Ranked-One.cmd -Destination $package
 Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Ranked-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\Refresh-Catalog.cmd,assistant\Reload-Actions.cmd,assistant\AUTO_BATTLE.md -Destination $package
 ```
 ## 2026-12-30: 焦点恢复与练习赛专用面板

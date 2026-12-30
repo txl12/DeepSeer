@@ -4,7 +4,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from controller import Desktop, F8, F9, Pilot, WindowInput
+from controller import BlockedInput, Desktop, F8, F9, Halt, MouseInput, Pilot, WindowInput
 from test_autobattle import FakeDesktop, draft, fight
 
 
@@ -34,6 +34,62 @@ def settled():
                                     actions=[dict(act, side='player')])]
     msg['battle']['_live']['round'] = 2
     return msg
+
+
+class WindowVisibility(unittest.TestCase):
+    """Use real visibility and hit tests with a simulated Win32 desktop."""
+    def setUp(self):
+        self.d = Desktop.__new__(Desktop)
+        self.d.view = Mock()
+        self.d.mouse = MouseInput.__new__(MouseInput)
+        self.u = self.d.u = self.d.mouse.u = Mock()
+        self.u.GetForegroundWindow.return_value = 11
+        self.u.IsIconic.return_value = False
+        self.u.IsWindowVisible.return_value = True
+        self.u.IsHungAppWindow.return_value = False
+        self.u.FindWindowExW.side_effect = lambda _, after, *_rest: None if after else 11
+        self.u.GetWindowTextW.side_effect = lambda h, s, n: setattr(s, 'value', '赛尔号') or 3
+        self.u.GetClassNameW.side_effect = lambda h, s, n: setattr(s, 'value', 'UnityWndClass') or 13
+        def rect(hwnd, ptr):
+            ptr._obj.right, ptr._obj.bottom = 1600, 900
+            return True
+        self.u.GetClientRect.side_effect = rect
+        self.u.GetAsyncKeyState.return_value = 0
+        self.bound = self.d.target()
+        self.assertEqual(self.bound[0], 11)
+        self.claim = Mock()
+
+    def assert_no_input(self):
+        self.u.SetCursorPos.assert_not_called()
+        self.u.SendInput.assert_not_called()
+        self.claim.assert_not_called()
+
+    def test_minimized_or_hidden_even_if_foreground_handle_lingers(self):
+        for iconic, visible, reason in ((True, True, '游戏已最小化'),
+                                        (False, False, '游戏窗口已隐藏或关闭')):
+            self.u.IsIconic.return_value = iconic
+            self.u.IsWindowVisible.return_value = visible
+            self.assertIsNone(self.d.target())
+            self.assertEqual(self.d.suspension_reason(self.bound), reason)
+            with self.assertRaises(Halt):
+                self.d.frame(lambda: None)
+            with self.assertRaises(Halt):
+                self.d.press(self.bound, (799, 704), lambda: None, self.claim)
+            self.d.view.crop.assert_not_called()
+            self.assert_no_input()
+
+    def test_focus_lost_before_press(self):
+        self.u.GetForegroundWindow.return_value = 22
+        self.assertEqual(self.d.suspension_reason(self.bound), '游戏不在前台')
+        with self.assertRaises(Halt):
+            self.d.press(self.bound, (799, 704), lambda: None, self.claim)
+        self.assert_no_input()
+
+    def test_covered_target_in_foreground(self):
+        self.u.WindowFromPoint.return_value = 22
+        with self.assertRaisesRegex(BlockedInput, '遮挡'):
+            self.d.press(self.bound, (799, 704), lambda: None, self.claim)
+        self.assert_no_input()
 
 
 @patch('controller.time.sleep')
@@ -92,6 +148,21 @@ class InputGuards(unittest.TestCase):
         self.observe(final, dict(type='end'))
         self.assertEqual(len(self.pilot.confirmed), 1)
         self.assertTrue(self.pilot.stop.is_set())
+
+    def test_late_receipt_can_confirm_a_prior_action_while_unfocused(self, sleep):
+        self.observe(*fight())
+        self.pilot.tick()
+        original = list(self.desk.messages)
+        self.assertTrue(original)
+        self.desk.window_id = None
+        self.pilot.tick()
+        self.assertTrue(self.pilot.focus_suspended)
+        self.observe(settled(), dict(type='stop'))
+        self.pilot.tick()
+        self.assertEqual(len(self.pilot.confirmed), 1)
+        self.assertEqual(self.pilot.sync.data, 2)
+        self.assertFalse(self.pilot.pending)
+        self.assertEqual(self.desk.messages, original)
 
     def test_draft_screen_cannot_consume_network_receipt(self, sleep):
         msg, result = draft()

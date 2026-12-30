@@ -272,7 +272,9 @@ class Pilot:
             self.focus_since = None
             self.resume_held = self.desk.down(F8)
             self.cancel()
-            self.note('临时暂停 · 游戏失焦或尺寸改变，返回原窗口后自动恢复')
+            describe = getattr(self.desk, 'suspension_reason', None)
+            reason = describe(self.bound) if describe else '游戏失焦或尺寸改变'
+            self.note(f'临时暂停 · {reason}，返回原窗口后自动恢复')
 
     def resume(self, current, *, manual=False):
         with self.pause_lock:
@@ -1157,7 +1159,7 @@ class Desktop:
         u.GetForegroundWindow.restype = w.HWND
         u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
         u.FindWindowExW.restype = w.HWND
-        u.IsHungAppWindow.argtypes = [w.HWND]
+        u.IsHungAppWindow.argtypes = u.IsIconic.argtypes = u.IsWindowVisible.argtypes = [w.HWND]
         u.WindowFromPoint.argtypes = [w.POINT]
         u.WindowFromPoint.restype = w.HWND
         self.input = WindowInput(u)
@@ -1176,11 +1178,23 @@ class Desktop:
         # between ticks can then resume only the same foreground game window.
         return bool(self.u.GetAsyncKeyState(vk) & (0x8001 if vk in (F8, F9) else 0x8000))
 
+    def suspension_reason(self, bound):
+        # Never record the title or identity of the app that gained focus.
+        hwnd = bound[0]
+        if self.u.IsIconic(hwnd):
+            return '游戏已最小化'
+        if not self.u.IsWindowVisible(hwnd):
+            return '游戏窗口已隐藏或关闭'
+        if self.u.GetForegroundWindow() != hwnd:
+            return '游戏不在前台'
+        return '游戏窗口信息已变化'
+
     def window(self):
         u = self.u
         hwnd = u.GetForegroundWindow()
         title, cls, rect = c.create_unicode_buffer(1024), c.create_unicode_buffer(256), w.RECT()
-        if not (hwnd and u.GetWindowTextW(hwnd, title, len(title))
+        if not (hwnd and not u.IsIconic(hwnd) and u.IsWindowVisible(hwnd)
+                and u.GetWindowTextW(hwnd, title, len(title))
                 and u.GetClassNameW(hwnd, cls, len(cls)) and u.GetClientRect(hwnd, c.byref(rect))):
             return None, None
         return hwnd, [title.value, cls.value, rect.right, rect.bottom]

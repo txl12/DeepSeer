@@ -6,6 +6,18 @@
 
 实测当前客户端在图鉴页面处理窗口消息时，打开了系统光标所在的“皮肤图鉴”，没有打开消息指定的“精灵图鉴”。窗口消息仅保留在诊断与离线测试中。程序不会移动游戏窗口或使用系统触控。
 
+## 游戏窗口在后台时
+
+[推理进程](engine/advise.py)收到有效快照就能计算建议。[输入线程](engine/controller.py)单独检查窗口。焦点变化时撤销待执行动作，保留已经发出的动作供后续快照核对。日志将最小化、隐藏或关闭、失去前台及窗口信息变化分开记录。原因是检查时的窗口状态，不能据此判断录制器是否仍能收到下一帧。
+
+| 窗口状态 | 数据与推理 | 画面与输入 | 回执 |
+| --- | --- | --- | --- |
+| 未聚焦但可见 | 收到快照仍可推理 | 暂停输入，等待原游戏窗口恢复前台 | 可核对失焦前已发送的动作 |
+| 被其他窗口遮挡 | 录制器能否持续收到数据取决于客户端。遮挡会污染桌面截屏 | 失焦或目标点归属其他窗口时阻止点击。局部遮挡不一定能被发现 | 画面不清时不确认页面跳转，收到的游戏回执可单独核对 |
+| 最小化或隐藏 | 未证实录制器能持续采集。已有快照仍可离线推理 | 不对该窗口截图、匹配或出招 | 仅核对已经发出且收到对应数据的动作 |
+
+Windows 的 [IsIconic](https://learn.microsoft.com/zh-cn/windows/win32/api/winuser/nf-winuser-isiconic) 用于识别最小化。[IsWindowVisible](https://learn.microsoft.com/zh-cn/windows/win32/api/winuser/nf-winuser-iswindowvisible) 无法排除遮挡，所以移动鼠标前和按下前仍要检查 [WindowFromPoint](https://learn.microsoft.com/zh-cn/windows/win32/api/winuser/nf-winuser-windowfrompoint)。玩家主动按 F9 后，切回游戏不会解除暂停。
+
 ## 选择运行方式
 
 | 运行包内的入口 | 行为 |

@@ -297,7 +297,7 @@ def display_round(msg, result):
     return shown
 
 
-def battle_plan(battle, result, *, pp_caps=None, reasons=None):
+def battle_plan(battle, result, *, pp_caps=None, fifths=None, reasons=None):
     def reject(reason):
         if reasons is not None:
             reasons.append(reason)
@@ -345,10 +345,15 @@ def battle_plan(battle, result, *, pp_caps=None, reasons=None):
         if not positive(pp):
             if slot != 5 or type(pp) is not int or pp != 0:
                 return reject('技能 PP 耗尽或未知')
-            # An intrinsically zero-PP fifth can be legal despite its grey
-            # tile. Only Monika's known fifth may fill a missing catalog cap.
+            # A grey, intrinsically zero-PP fifth can still be playable.
+            # The index is keyed by skill, but permission is specific to its owner.
             cap = pp_caps.get(target) if pp_caps is not None else None
-            if cap is None and (player['pet_id'], target) == (3711, 38319):
+            if fifths is not None and target in fifths:
+                if player['pet_id'] not in fifths[target]:
+                    return reject('图鉴未确认该精灵的零 PP 第五技能')
+                if cap is None:
+                    cap = 0
+            elif cap is None and (player['pet_id'], target) == (3711, 38319):
                 cap = 0
             if type(cap) is not int or cap != 0:
                 return reject('无法确认第五技能允许零 PP')
@@ -367,7 +372,7 @@ def battle_plan(battle, result, *, pp_caps=None, reasons=None):
                 best.get('label', kind), player['pet_id'], server)
 
 
-def plan_for(msg, result, *, pp_caps=None, reasons=None):
+def plan_for(msg, result, *, pp_caps=None, fifths=None, reasons=None):
     if (result.get('type') != 'advice' or not result.get('top')
             or not positive(result.get('battle_id')) or not positive(result.get('turn'))
             or msg.get('source') == 'screen'):
@@ -377,7 +382,7 @@ def plan_for(msg, result, *, pp_caps=None, reasons=None):
         if phase in DRAFT and msg.get('type') == 'bp_snapshot' and msg['bp'].get('rule_mode') == 'sports':
             return draft_plan(msg['bp'], result)
         if phase in ('fight', 'replace') and msg.get('type') == 'battle_snapshot' and msg['battle'].get('rule_mode') == 'sports':
-            return battle_plan(msg['battle'], result, pp_caps=pp_caps, reasons=reasons)
+            return battle_plan(msg['battle'], result, pp_caps=pp_caps, fifths=fifths, reasons=reasons)
     except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         return None
     return None

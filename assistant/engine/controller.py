@@ -4,6 +4,7 @@ from ctypes import wintypes as w
 import time
 import threading
 from pathlib import Path
+from seer_catalog import load_fifths
 
 from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
 from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
@@ -111,6 +112,7 @@ class Pilot:
         self.winner = None
         self.settled_pages = SettlementProgress()
         self.pp_caps = pp_caps
+        self.fifths = load_fifths(self.root)
         self.started = False
         self.session = None
         self.practice_bid = None
@@ -499,7 +501,7 @@ class Pilot:
             self.note(f'fight {self.sync.data} · 模型建议空过，等待结算')
             return
         reasons = []
-        plan = plan_for(msg, result, pp_caps=self.pp_caps, reasons=reasons)
+        plan = plan_for(msg, result, pp_caps=self.pp_caps, fifths=self.fifths, reasons=reasons)
         if not plan:
             stage = '选人' if draft else f'第 {self.sync.data} 回合'
             reason = reasons[0] if reasons else '快照、合法动作或槽位不完整'

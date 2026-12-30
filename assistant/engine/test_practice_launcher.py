@@ -67,7 +67,7 @@ class PracticeLauncher(unittest.TestCase):
         # mode and request sections in an isolated directory, never the GUI.
         base = Path(__file__).resolve().parents[1]
         cmd = (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii')
-        snippet = cmd[cmd.index('echo See .autobattle'):cmd.index('start "" /wait')]
+        snippet = cmd[cmd.index('echo See .autobattle'):cmd.index('\n(\n    start "" /wait')] + '\n'
         batch = self.root / 'flag-test.cmd'
         batch.write_text(cmd.split('cd /d', 1)[0] + 'cmd /d /c exit 1\n' + snippet +
                          'echo reached-stub\nexit /b 0\n:usage\nexit /b 2\n',
@@ -116,6 +116,27 @@ class PracticeLauncher(unittest.TestCase):
         self.assertIn('Never queue for ranked matches', message)
         self.assertIn('F9 pauses', message)
         self.assertIn('practice-two', usage.split(':usage\n', 1)[1])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows batch parser')
+    def test_replaced_launcher_does_not_reenter_after_child_exit(self):
+        # Only run a temporary stub. Simulate the file changing underneath
+        # cmd.exe while the pre-parsed tail is waiting for its child.
+        base = Path(__file__).resolve().parents[1]
+        cmd = (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii')
+        tail = cmd[cmd.index('\n(\n    start "" /wait'):cmd.index('\n:usage\n')] + '\n'
+        start = r'start "" /wait "%~dp0app\SeerAssistant.exe"'
+        self.assertEqual(tail.count(start), 1)
+        tail = tail.replace(start, 'copy /y replacement.txt stub.cmd >nul')
+        self.assertNotIn('SeerAssistant', tail)
+        stub = self.root / 'stub.cmd'
+        stub.write_text('@echo off\n' + tail, encoding='ascii')
+        (self.root / 'replacement.txt').write_text('echo wrong>>bad.txt\n' * 100, encoding='ascii')
+        self.request.write_text('practice-two', encoding='ascii')
+        subprocess.run(['cmd.exe', '/d', '/c', 'stub.cmd'], cwd=self.root,
+                       capture_output=True, timeout=5, check=True)
+        self.assertFalse(self.request.exists())
+        self.assertFalse((self.root / 'bad.txt').exists())
+        self.assertEqual(stub.read_bytes(), (self.root / 'replacement.txt').read_bytes())
 
     def test_ranked_loop_has_a_separate_explicit_entry_and_warning(self):
         base = Path(__file__).resolve().parents[1]

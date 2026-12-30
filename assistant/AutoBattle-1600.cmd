@@ -59,9 +59,13 @@ if not exist ".autobattle" mkdir ".autobattle"
 rem Echo preserves findstr's no-instance status. Verify the file itself.
 > ".autobattle\run-once" echo %DEEPSEER_AUTOPLAY%|| exit /b 1
 findstr /X /L /C:"%DEEPSEER_AUTOPLAY%" ".autobattle\run-once" >nul || exit /b 1
-start "" /wait "%~dp0app\SeerAssistant.exe"
-if exist ".autobattle\run-once" del ".autobattle\run-once"
-exit /b
+rem Parse the entire tail before waiting. A release update may shift offsets
+rem in this file while the assistant runs. Never re-read a matching request.
+(
+    start "" /wait "%~dp0app\SeerAssistant.exe"
+    if exist ".autobattle\run-once" del ".autobattle\run-once"
+    exit /b
+)
 :usage
 echo Usage: AutoBattle-1600.cmd [panel ^| practice-panel ^| practice-panel-manual ^| practice ^| practice-two ^| loop ^| watch ^| ranked ^| ranked-loop]
 exit /b 2

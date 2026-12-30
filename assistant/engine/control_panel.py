@@ -1,11 +1,82 @@
 """Small Windows control surface. Uses the worker's process, no control files or ports."""
 import ctypes as c
 from ctypes import wintypes as w
+import os
 import sys
 import threading
 
 PLAY, NEXT, PAUSE = 101, 102, 103
 HEADER, LINE1, LINE2, LINE3, STATUS, HELP = range(201, 207)
+PANEL_TITLE = 'DeepSeer   ·   对战控制'
+
+
+def side_layout(work, game, border, scale=1):
+    """Fit the nine controls into a free column without moving the game."""
+    left, top, right, bottom = work
+    x, y, end, base = game
+    if not (left <= x < end <= right and top <= y < base <= bottom):
+        return None
+    px = lambda v: round(v * scale)
+    gap = px(4)
+    width = min(px(300), max(x - left, right - end) - 2*gap)
+    height = px(456) + border[1]
+    if width - border[0] < px(218) or height + gap*2 > bottom - top:
+        return None
+    start = left + gap if x - left >= right - end else right - gap - width
+    controls = {
+        HEADER: (8, 26), PLAY: (37, 26), NEXT: (65, 26), PAUSE: (96, 31),
+        LINE1: (140, 45), LINE2: (189, 80), LINE3: (274, 47),
+        STATUS: (326, 67), HELP: (400, 48),
+    }
+    return ((start, top + gap, width, height),
+            {key: (gap, px(row), width - border[0] - 2*gap, px(h))
+             for key, (row, h) in controls.items()})
+
+
+def dock_if_covering(u, game):
+    """Called on the input thread after a blocked frame, including after reload."""
+    u.FindWindowExW.argtypes = [w.HWND, w.HWND, w.LPCWSTR, w.LPCWSTR]
+    u.FindWindowExW.restype = w.HWND
+    panel = u.FindWindowExW(None, None, None, PANEL_TITLE)
+    if not panel or not u.IsWindowVisible(panel) or u.IsIconic(panel):
+        return False
+    u.GetWindowThreadProcessId.argtypes = [w.HWND, c.POINTER(w.DWORD)]
+    u.GetWindowThreadProcessId.restype = w.DWORD
+    u.GetWindowRect.argtypes = [w.HWND, c.POINTER(w.RECT)]
+    u.GetDlgItem.argtypes = [w.HWND, c.c_int]
+    u.GetDlgItem.restype = w.HWND
+    u.SetWindowPos.argtypes = [w.HWND, w.HWND, *([c.c_int]*4), w.UINT]
+    pid, cls = w.DWORD(), c.create_unicode_buffer(96)
+    tid = u.GetWindowThreadProcessId(panel, c.byref(pid))
+    if (not tid or pid.value != os.getpid() or not u.GetClassNameW(panel, cls, len(cls))
+            or cls.value != 'DeepSeerPanel' + str(tid)):
+        return False
+    win, area, client, work = w.RECT(), w.RECT(), w.RECT(), w.RECT()
+    p = w.POINT()
+    if not (u.GetWindowRect(panel, c.byref(win)) and u.GetClientRect(panel, c.byref(area))
+            and u.GetClientRect(game, c.byref(client)) and u.ClientToScreen(game, c.byref(p))
+            and u.SystemParametersInfoW(48, 0, c.byref(work), 0)):
+        return False
+    if (win.right <= p.x or win.left >= p.x+client.right
+            or win.bottom <= p.y or win.top >= p.y+client.bottom):
+        return False
+    border = win.right-win.left-area.right, win.bottom-win.top-area.bottom
+    scale = u.GetDpiForSystem()/96 if hasattr(u, 'GetDpiForSystem') else 1
+    layout = side_layout((work.left, work.top, work.right, work.bottom),
+                         (p.x, p.y, p.x+client.right, p.y+client.bottom), border, scale)
+    if not layout:
+        return False
+    outer, positions = layout
+    children = {key: u.GetDlgItem(panel, key) for key in positions}
+    if not all(children.values()) or u.GetForegroundWindow() != game:
+        return False
+    # No activation, no change of Z-order, no button messages. Move the
+    # panel last so an interrupted reflow stays covered and input stays off.
+    for handle, bounds in [(children[key], rect) for key, rect in positions.items()] + [(panel, outer)]:
+        if (u.GetWindowThreadProcessId(handle, c.byref(pid)) != tid or pid.value != os.getpid()
+                or not u.SetWindowPos(handle, None, *bounds, 0x0014)):
+            return False
+    return True
 
 
 def lines(pilot):
@@ -140,7 +211,7 @@ def show(pilot, *, preview=False, timeout_ms=0):
         rect = w.RECT(0, 0, px(372), px(284))
         require(api(u, 'AdjustWindowRectEx', w.BOOL, ptr, w.DWORD, w.BOOL, w.DWORD)(
             c.byref(rect), style, False, ex))
-        title = 'DeepSeer   ·   ' + ('离线预览（模拟数据）' if preview else '对战控制')
+        title = 'DeepSeer   ·   离线预览（模拟数据）' if preview else PANEL_TITLE
         window = require(create(ex, name, title, style, px(12), px(12),
                                 rect.right-rect.left, rect.bottom-rect.top, None, None, module, None))
 

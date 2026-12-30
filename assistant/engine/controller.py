@@ -10,6 +10,7 @@ from action_reload import Halt, DraftNotice, BlockedInput, MouseBusy, ReloadGate
 # A staged input generation has its own imports. The inference process keeps
 # the original modules, session, input thread and C# protocol bindings.
 if __package__:
+    from .control_panel import dock_if_covering
     from .occlusion import fold_draft_panel, occluded
     from .autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
     from .medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
@@ -20,6 +21,7 @@ if __package__:
                         practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
     from . import vision
 else:
+    from control_panel import dock_if_covering
     from occlusion import fold_draft_panel, occluded
     from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
     from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
@@ -1300,7 +1302,8 @@ class Desktop:
         now = time.monotonic()
         if self.mouse and now >= self.next_fold and self.target() == bound:
             self.next_fold = now + 2
-            fold_draft_panel(bound[0])
+            if not dock_if_covering(self.u, bound[0]):
+                fold_draft_panel(bound[0])
         return True
 
     def down(self, vk):

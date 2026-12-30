@@ -190,6 +190,70 @@ class PracticeLoop(unittest.TestCase):
             self.assertFalse(self.d.queues)
             self.d.settle.assert_not_called()
 
+    def boot_practice_restore(self, visible=True):
+        self.boot('practice-one')
+        self.p.pet_names = {123: '测试精灵'}
+        self.restore_visible = visible
+        self.lobby_verified = False
+
+        def restore(guard, claim, names):
+            guard()
+            if not self.restore_visible:
+                return False
+            self.assertEqual(names, self.p.pet_names)
+            claim()
+            self.restore_visible = False
+            return True
+
+        def lobby(guard):
+            guard()
+            return self.lobby_verified
+
+        self.d.restore_practice = restore
+        self.d.restored_lobby = lobby
+        self.p.tick()
+
+    def test_preexisting_practice_restore_accepts_draft_without_queue(self):
+        self.boot_practice_restore()
+        self.assertTrue(self.p.restore_sent_at)
+        self.send(*pair(1, draft))
+        self.p.tick()
+        self.assertEqual(self.p.practice_bid, 1)
+        self.assertEqual(self.d.plays, ['ban'])
+        self.assertFalse(self.d.queues or self.p.auto_next)
+
+    def test_preexisting_restore_waits_for_lobby_and_grace_period_before_queue(self):
+        self.boot_practice_restore()
+        self.assertTrue(self.p.restore_sent_at)
+        self.lobby_verified = True
+        self.p.next_notice_check = 0
+        self.p.tick()
+        self.assertFalse(self.d.queues)
+        self.p.restore_sent_at -= 6
+        self.p.next_notice_check = 0
+        self.p.tick()
+        self.assertFalse(self.d.queues)
+        self.p.tick()
+        self.assertEqual(self.d.queues, ['practice-match'])
+        self.assertEqual(self.p.queue_claims, 1)
+        self.assertFalse(self.p.auto_next)
+
+    def test_restore_after_queue_never_refunds_the_claim_on_lobby_return(self):
+        self.boot_practice_restore(visible=False)
+        self.assertEqual(self.d.queues, ['practice-match'])
+        self.restore_visible = True
+        self.p.next_notice_check = 0
+        self.p.tick()
+        self.assertTrue(self.p.restore_sent_at)
+        self.p.restore_sent_at -= 6
+        self.lobby_verified = True
+        for _ in range(3):
+            self.p.next_notice_check = 0
+            self.p.tick()
+        self.assertEqual(self.d.queues, ['practice-match'])
+        self.assertEqual(self.p.queue_claims, 1)
+        self.assertFalse(self.p.auto_next or self.p.queue_match)
+
     def test_one_practice_settles_without_auto_next(self):
         self.boot('practice-one')
         p = self.p

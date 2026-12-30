@@ -520,7 +520,8 @@ def start_auto(args, *, pp_caps=None, catalog=None):
     if not mode:
         return None
     from controller import Pilot
-    if mode in ('panel', 'practice-panel', 'practice-panel-manual') and catalog is not None:
+    if mode in ('panel', 'practice-panel', 'practice-panel-manual', 'practice-one',
+                'practice-match', 'practice-two', 'practice-loop') and catalog is not None:
         return Pilot(root, queue_match=mode, pp_caps=pp_caps,
                      pet_names=catalog.names, move_names=catalog.moves)
     return Pilot(root, queue_match=QUEUE_MODES[mode], pp_caps=pp_caps)

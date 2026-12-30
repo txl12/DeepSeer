@@ -406,8 +406,8 @@ _TIMEOUT_BUTTON = (745,580,855,640)
 _QUEUE_CHOICES = (542, 562, 1060, 666)
 
 
-def restore_prompt_visible(view, image, rgb):
-    """Diagnostic only. Never return a target or infer the cost of recovery."""
+def _restore_prompt(view, image, rgb):
+    """Return the complete normalized list and button only for the known layout."""
     if not draft_dialog(rgb):
         return False
 
@@ -431,8 +431,52 @@ def restore_prompt_visible(view, image, rgb):
     if len(choices) != 2 or any(not _inside(xy, _QUEUE_CHOICES) for _, xy in choices):
         return False
     choices.sort(key=lambda row: row[1][0])
-    return (len(title) == 1 and title[0][0] == '提示' and _inside(title[0][1], _TIMEOUT_TITLE)
-            and near(choices[0], '取消', 695, 609) and near(choices[1], '确认', 903, 609))
+    if (len(title) == 1 and title[0][0] == '提示' and _inside(title[0][1], _TIMEOUT_TITLE)
+            and near(choices[0], '取消', 695, 609) and near(choices[1], '确认', 903, 609)
+            and all(abs(x - 800) <= 30 for _, (x, y) in body)
+            and all(prev[1][1] < row[1][1] for prev, row in zip(body, body[1:]))):
+        return ''.join(word for word, _ in body[1:]), choices[1][1]
+
+
+def restore_prompt_visible(view, image, rgb):
+    return bool(_restore_prompt(view, image, rgb))
+
+
+def practice_restore_target(view, image, rgb, names):
+    """Only the exact practice question and a complete roster, never a price or option."""
+    prompt = _restore_prompt(view, image, rgb)
+    if not prompt or not names:
+        return None
+    roster, xy = prompt
+    if not roster or len(roster) > 180 or any(unicodedata.category(ch) == 'Sc' for ch in roster):
+        return None
+    # The client wraps long names across lines. Require every character to
+    # belong to a local monster name, including the observed OCR dash variant.
+    known = {''.join(unicodedata.normalize('NFKC', n).split()) for n in names.values() if n}
+    if '极渊DS-001' in known:
+        known.add('极渊DS一001')
+    ends = {0}
+    for _ in range(12):
+        ends = {j for i in ends for j in range(i + 1, min(len(roster), i + 32) + 1)
+                if roster[i:j] in known}
+        if len(roster) in ends:
+            break
+        if not ends:
+            return None
+    else:
+        return None
+    # The modal dims the lobby to 40%. Require the distinct ribbon and full
+    # background label. These samples never authorize a matchmaking click.
+    def undim(x, y):
+        return tuple(min(255, round(c * 2.5)) for c in rgb(x, y))
+    if not practice_banner(undim) or ranked_button(undim):
+        return None
+    rows = view.read(image, (1320, 578, 1472, 716), 2, 92, preserve_text=True, blue=True)
+    if (len(rows) != 2 or [''.join(s.split()) for s, _ in rows] != ['练习赛', '匹配']
+            or not _inside(rows[0][1], (1320, 578, 1472, 630))
+            or not _inside(rows[1][1], (1320, 630, 1472, 684))):
+        return None
+    return roster, xy
 
 # Small glyph and spacing samples from the dimmed "首发" heading.
 # Caller must independently verify the practice BP and starter stage.

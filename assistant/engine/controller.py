@@ -109,6 +109,8 @@ class Pilot:
                              'ranked-one': 'ranked-loop', 'ranked-two': 'ranked-loop'}.get(queue_match)
         self.queue_limit = 1 if self.single_game else 2 if self.limited_mode else None
         self.queue_claims = 0
+        self.restore_sent_at = 0
+        self.restore_seen_lobby = False
         self.single_practice = queue_match == 'practice-match'
         self.match_name = '排位赛' if self.ranked_loop else '练习赛'
         self.loop_name = '连续排位' if self.ranked_loop else '连续练习'
@@ -456,6 +458,8 @@ class Pilot:
         self.started = False
         self.queue_match = False
         self.queued_until = 0
+        self.restore_sent_at = 0
+        self.restore_seen_lobby = False
         self.sent = {}
         self.confirmed.clear()
         self.unverified.clear()
@@ -566,6 +570,8 @@ class Pilot:
                 self.practice_bid = bid
             self.queued_until = 0
             self.next_notice_check = 0  # The first in-match prompt can appear immediately.
+            if self.restore_sent_at:
+                self.note('精灵恢复确认后收到本局数据，不再匹配')
             if not self.paused:
                 self.note('已收到手动开局数据' if manual else f'已收到{self.match_name}第 {len(self.finished) + 1} 局数据')
         if self.session is not None:
@@ -810,9 +816,27 @@ class Pilot:
         if self.queue_limit:
             self.note(f'{self.match_name}匹配已发送 {self.queue_claims}/{self.queue_limit}，等待回执')
 
+    def try_practice_restore(self, guard):
+        restore = getattr(self.desk, 'restore_practice', None)
+        if (self.ranked_loop or self.restore_sent_at or not self.pet_names or not restore
+                or self.next_mode != 'practice-match'):
+            return False
+
+        def claim():
+            # A previous timed-out launch may have left this exact prompt up.
+            # Its confirmation can itself start the draft. Wait for the result
+            # before permitting the new launch's only matching click.
+            self.restore_sent_at = time.perf_counter()
+            if not self.queued_until:
+                self.queue_match = False
+                self.queued_until = self.restore_sent_at + 150
+            self.note('练习赛精灵恢复已发送一次确认，等待核实大厅或选人')
+
+        return restore(guard, claim, self.pet_names)
+
     def poll_queue_notice(self):
-        """Observe only the outstanding queue. Practice recovery is read-only."""
-        if not self.queue_claims:
+        """Observe a claimed queue or the outcome of a pre-existing restore prompt."""
+        if not self.queue_claims and not self.restore_sent_at:
             return
         now = time.perf_counter()
         if now < self.next_notice_check:
@@ -839,7 +863,19 @@ class Pilot:
                 dismiss = getattr(self.desk, 'dismiss_ranked_closed', None)
                 if dismiss:
                     lobby = dismiss(verify, claim)
-            else:
+            elif self.restore_sent_at:
+                if (not self.restore_seen_lobby and now - self.restore_sent_at >= 5
+                        and self.desk.restored_lobby(verify)):
+                    with self.menu_lock:
+                        verify()
+                        self.restore_seen_lobby = True
+                        if not self.queue_claims and self.single_game:
+                            self.queued_until = 0
+                            self.queue_match = self.next_mode
+                            self.note('恢复提示已消失，双帧核实练习赛大厅，重新核对唯一匹配入口')
+                        else:
+                            self.note('恢复提示已消失，已核实练习赛大厅，等待原匹配回执，不重复匹配')
+            elif not self.try_practice_restore(verify):
                 observe = getattr(self.desk, 'practice_queue_notice', None)
                 if observe and observe(verify):
                     verify()
@@ -989,6 +1025,9 @@ class Pilot:
                         self.guard()
                         if self.menu_epoch != epoch or not (self.auto_next or self.single_game):
                             raise Halt()
+                    if (self.single_game and not self.ranked_loop and not self.queue_claims
+                            and self.try_practice_restore(check_menu)):
+                        return
                     self.desk.queue_once(check_menu, self.note, self.next_mode, claim=self.claim_queue)
                 elif self.single_practice:
                     self.desk.queue_once(self.guard, self.note, 'practice-match', claim=self.claim_queue)
@@ -1636,6 +1675,35 @@ class Desktop:
                     guard()
         self.tap((1398, 645), guard, claim)
         note(f'已点击{name}匹配，等待选人数据')
+        return True
+
+    def restore_practice(self, guard, claim, names):
+        previous = None
+        for _ in range(2):
+            image = self.frame(guard)
+            evidence = vision.practice_restore_target(self.view, image, pixels(image), names)
+            guard()
+            if not evidence:
+                return False
+            roster, xy = evidence
+            if previous:
+                if previous[0] != roster or not same_button(previous[1], xy):
+                    return False
+                self.tap(xy, guard, claim)
+                return True
+            previous = evidence
+            time.sleep(.16)
+
+    def restored_lobby(self, guard):
+        for attempt in range(2):
+            if attempt:
+                time.sleep(.35)
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if (draft_dialog(rgb) or vision.timeout_draft_geometry(rgb) or not competitive(rgb)
+                    or ranked_button(rgb) or not practice_banner(rgb) or not self.practice_text(image)):
+                return False
+            guard()
         return True
 
     def practice_queue_notice(self, guard):

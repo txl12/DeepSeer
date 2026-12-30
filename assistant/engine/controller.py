@@ -5,13 +5,28 @@ import time
 import threading
 from pathlib import Path
 
-from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
-from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
-from seer_catalog import load_fifths
+from action_reload import Halt, DraftNotice, BlockedInput, MouseBusy, ReloadGate, ordinary_user
 
-from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
-                    draft_slot, medicine, draft_dialog, draft_question, draft_observation, practice_banner,
-                    practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
+# A staged input generation has its own imports. The inference process keeps
+# the original modules, session, input thread and C# protocol bindings.
+if __package__:
+    from .autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
+    from .medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
+    from .seer_catalog import load_fifths
+
+    from .vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
+                        draft_slot, medicine, draft_dialog, draft_question, draft_observation, practice_banner,
+                        practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
+    from . import vision
+else:
+    from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
+    from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
+    from seer_catalog import load_fifths
+
+    from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
+                        draft_slot, medicine, draft_dialog, draft_question, draft_observation, practice_banner,
+                        practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
+    import vision
 
 F8, F9 = 0x77, 0x78
 ROUND_POLL = .32
@@ -19,24 +34,6 @@ ROUND_RECT = (737, 74, 860, 112)
 IDLE_RECHECK = 1.6
 FOCUS_STABLE = .25
 MOUSE_STABLE = .25
-
-
-class Halt(Exception):
-    """A stale snapshot or manual intervention cancelled the pending input."""
-
-
-class DraftNotice(Halt):
-    """A draft notice obscures the board; return to the independent observer."""
-
-
-class BlockedInput(Halt):
-    """The target is obscured, or another input took precedence."""
-
-
-class MouseBusy(BlockedInput):
-    def __init__(self, cause, *, sent=False):
-        self.cause, self.sent = cause, sent
-        super().__init__(f'鼠标暂忙：{cause}（{"已发送" if sent else "未发送"}）')
 
 
 # The sequence is scoped to one recorder-confirmed result, never to an
@@ -119,6 +116,8 @@ class Pilot:
         self.settle_until = 0
         self.winner = None
         self.settled_pages = SettlementProgress(ranked=self.ranked_loop)
+        self.planner = plan_for
+        self.check_receipt = receipt
         self.pp_caps = pp_caps
         self.fifths = load_fifths(self.root)
         self.started = False
@@ -429,7 +428,7 @@ class Pilot:
         if kind in ('bp_snapshot', 'battle_snapshot') and msg.get('source') != 'screen':
             for key, plan in self.sent.copy().items():
                 if key not in self.confirmed:
-                    verdict = receipt(plan, msg)
+                    verdict = self.check_receipt(plan, msg)
                     if verdict:
                         # Missing a receipt is NOT an acknowledgement. Keep the
                         # sent key (never send it again), but accept a later
@@ -511,7 +510,7 @@ class Pilot:
             self.note(f'fight {self.sync.data} · 模型建议空过，等待结算')
             return
         reasons = []
-        plan = plan_for(msg, result, pp_caps=self.pp_caps, fifths=self.fifths, reasons=reasons)
+        plan = self.planner(msg, result, pp_caps=self.pp_caps, fifths=self.fifths, reasons=reasons)
         if not plan:
             stage = '选人' if draft else f'第 {self.sync.data} 回合'
             reason = reasons[0] if reasons else '快照、合法动作或槽位不完整'
@@ -835,10 +834,47 @@ class Pilot:
             if job is self.pending and not retry_job:
                 self.pending = None
 
-    def run(self):
+    def reload_idle(self):
+        # Queue claims and match sessions outlive individual gestures. Never
+        # switch code during a draft, a match, or an unacknowledged queue.
+        return (not self.stop.is_set() and self.pending is None and not self.started
+                and self.session is None and not self.queued_until and not self.settle_until)
+
+    def reload_actions(self, load):
+        """Input thread only. No mode changes, thread restarts or replayed clicks."""
+        epoch = self.menu_epoch
+        actions = load()
+        planner, check = actions.plan_for, actions.receipt
+        fifths = actions.load_fifths(self.root)
+        new = actions.Desktop(mouse=True)
+        with self.menu_lock:
+            if self.menu_epoch != epoch or not self.reload_idle():
+                new.close()
+                return False
+            old = self.desk
+            new.sample_round = self.sync.sample
+            self.desk, self.planner, self.check_receipt, self.fifths = new, planner, check, fifths
+            self.idle_frame = None
+            self.reported_gap = ''
         try:
+            old.close()
+        except Exception:
+            self.note('旧识别资源未完全释放')
+        self.note('出招模块已重载，保持暂停' if self.paused else '出招模块已重载，保留当前模式')
+        return True
+
+    def run(self):
+        gate = None
+        try:
+            try:
+                if ordinary_user():
+                    gate = ReloadGate(self.root)
+            except OSError:
+                self.note('无法启用出招重载，原有功能继续运行')
             while not self.stop.wait(.04):
                 try:
+                    if gate:
+                        gate.poll(self)
                     self.tick()
                 except Halt:
                     continue
@@ -847,6 +883,8 @@ class Pilot:
         finally:
             self.stop.set()
             self.cancel()
+            if gate:
+                gate.close()
             self.desk.close()
 
 
@@ -1312,9 +1350,8 @@ class Desktop:
     def starter_board(self, image):
         # A generic twelve-pet board also appears during lineup. Require the
         # actual starter heading, not merely the shared card-grid geometry.
-        from vision import timeout_draft_geometry
         rgb = pixels(image)
-        if timeout_draft_geometry(rgb) or draft_dialog(rgb) or not draft_board(rgb):
+        if vision.timeout_draft_geometry(rgb) or draft_dialog(rgb) or not draft_board(rgb):
             return False
         header = self.view.read(image, (670, 90, 930, 239), preserve_text=True)
         headings = [''.join(t.split()) for t, _ in header]
@@ -1323,13 +1360,12 @@ class Desktop:
     def draft_timeout_once(self, guard, note, sent, acknowledged, claim, acknowledge):
         # Only the exact user-observed, single-button notice is actionable.
         # Keep sending and post-action visual evidence as distinct operations.
-        from vision import timeout_draft_dialog, timeout_draft_geometry
         previous = None
         for _ in range(2):
             image = self.frame(guard)
             rgb = pixels(image)
-            if timeout_draft_geometry(rgb):
-                xy = timeout_draft_dialog(self.view, image, rgb, 'starter')
+            if vision.timeout_draft_geometry(rgb):
+                xy = vision.timeout_draft_dialog(self.view, image, rgb, 'starter')
                 guard()
                 if xy is None:
                     note('选人超时提示正文未核实，等待手动确认')
@@ -1364,13 +1400,11 @@ class Desktop:
 
     def draft(self, plan, guard, claim, note):
         expected = {'ban': '禁止', 'starter': '首发', 'lineup': '出战'}[plan.phase]
-        if plan.phase == 'starter':
-            from vision import timeout_draft_geometry
 
         def ready(image):
             rgb = pixels(image)
             if plan.phase == 'starter':
-                if timeout_draft_geometry(rgb):
+                if vision.timeout_draft_geometry(rgb):
                     raise DraftNotice()
                 return self.starter_board(image)
             if draft_board(rgb):
@@ -1385,7 +1419,7 @@ class Desktop:
             if plan.phase == 'starter':
                 # The only starter slot has not been claimed yet.
                 image = self.frame(guard)
-                if timeout_draft_geometry(pixels(image)):
+                if vision.timeout_draft_geometry(pixels(image)):
                     raise DraftNotice()
                 if not self.starter_board(image):
                     raise Halt()

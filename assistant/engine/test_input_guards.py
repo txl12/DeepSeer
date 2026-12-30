@@ -91,6 +91,52 @@ class WindowVisibility(unittest.TestCase):
             self.d.press(self.bound, (799, 704), lambda: None, self.claim)
         self.assert_no_input()
 
+    def test_partial_cover_away_from_target_denies_frame_and_press(self):
+        self.u.WindowFromPoint.return_value = 11
+        self.d.cover_probe = Mock(return_value=True)
+        with self.assertRaises(Halt):
+            self.d.frame(lambda: None)
+        with self.assertRaises(Halt):
+            self.d.press(self.bound, (799, 704), lambda: None, self.claim)
+        self.d.view.crop.assert_not_called()
+        self.assert_no_input()
+
+    def test_discard_frame_if_cover_or_movement_during_capture(self):
+        self.d.view.crop.return_value.size = (1600, 900)
+        self.d.cover_probe = Mock(side_effect=[False, True])
+        with self.assertRaises(Halt):
+            self.d.frame(lambda: None)
+        self.d.cover_probe = Mock(return_value=False)
+        def moving(hwnd, point):
+            point._obj.x = self.u.ClientToScreen.call_count
+            return True
+        self.u.ClientToScreen.side_effect = moving
+        with self.assertRaises(Halt):
+            self.d.frame(lambda: None)
+        self.assert_no_input()
+
+    @patch('controller.time.sleep')
+    def test_cover_after_cursor_move_prevents_down_and_claim(self, sleep):
+        from test_mouse_input import FakeMouse
+        self.d.mouse = FakeMouse()
+        self.d.cover_probe = Mock(side_effect=[False, False, True])
+        with self.assertRaises(Halt):
+            self.d.press(self.bound, (799, 704), lambda: None, self.claim)
+        self.assertFalse(self.d.mouse.events)
+        self.assert_no_input()
+
+    @patch('controller.time.sleep')
+    def test_uncovered_capture_and_press_recheck_then_claim_once(self, sleep):
+        from test_mouse_input import FakeMouse
+        self.d.mouse = FakeMouse()
+        self.d.cover_probe = Mock(return_value=False)
+        self.d.view.crop.return_value.size = (1600, 900)
+        self.assertIs(self.d.frame(lambda: None), self.d.view.crop.return_value)
+        self.d.press(self.bound, (799, 704), lambda: None, self.claim)
+        self.assertEqual(self.d.mouse.events, ['down', 'up'])
+        self.claim.assert_called_once()
+        self.assertGreaterEqual(self.d.cover_probe.call_count, 5)
+
 
 @patch('controller.time.sleep')
 class InputGuards(unittest.TestCase):

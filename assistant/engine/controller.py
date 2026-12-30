@@ -10,6 +10,7 @@ from action_reload import Halt, DraftNotice, BlockedInput, MouseBusy, ReloadGate
 # A staged input generation has its own imports. The inference process keeps
 # the original modules, session, input thread and C# protocol bindings.
 if __package__:
+    from .occlusion import occluded
     from .autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
     from .medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
     from .seer_catalog import load_fifths
@@ -19,6 +20,7 @@ if __package__:
                         practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
     from . import vision
 else:
+    from occlusion import occluded
     from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
     from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
     from seer_catalog import load_fifths
@@ -145,6 +147,8 @@ class Pilot:
         self.blocked = ''
         self.desk = desktop if desktop is not None else Desktop(mouse=True)
         self.desk.sample_round = self.sync.sample
+        self.desk.on_cover = self.suspend_cover
+        self.cover_count = 0
         mode = (f'{self.loop_name}赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
         self.note('练习赛限两局 · 仅清理启动时的旧排位积分页，不匹配排位，F9 暂停' if self.queue_limit else
@@ -266,7 +270,12 @@ class Pilot:
             self.cancel()
             self.note('暂停 · ' + reason)
 
-    def suspend_focus(self):
+    def suspend_cover(self):
+        if not self.paused:
+            self.cover_count += 1
+            self.suspend_focus(f'游戏客户区被遮挡或可见性未核实（第 {self.cover_count} 次）')
+
+    def suspend_focus(self, reason=None):
         with self.pause_lock:
             # Temporary interruption only. Revoke pending input immediately; keep
             # the original HWND, sent receipts and session/queue ownership.
@@ -278,7 +287,9 @@ class Pilot:
             self.resume_held = self.desk.down(F8)
             self.cancel()
             describe = getattr(self.desk, 'suspension_reason', None)
-            reason = describe(self.bound) if describe else '游戏失焦或尺寸改变'
+            reason = reason or (describe(self.bound) if describe else '游戏失焦或尺寸改变')
+            self.idle_frame = None
+            self.sync.candidate = None
             self.note(f'临时暂停 · {reason}，返回原窗口后自动恢复')
 
     def resume(self, current, *, manual=False):
@@ -795,6 +806,10 @@ class Pilot:
                         if manual and current:
                             self.note('窗口已改变，不会接管其他窗口')
                         return
+                    covered = getattr(self.desk, 'cover_probe', None)
+                    if covered and covered(current):
+                        self.focus_since = None
+                        return
                     if manual:
                         self.resume(current, manual=True)
                     elif self.focus_suspended:
@@ -813,6 +828,10 @@ class Pilot:
                 self.suspend_focus()
             else:
                 self.bound = None
+            return
+        covered = getattr(self.desk, 'cover_probe', None)
+        if covered and covered(self.bound):
+            self.suspend_cover()
             return
         if not self.mouse_ready():
             return
@@ -933,6 +952,7 @@ class Pilot:
                 return False
             old = self.desk
             new.sample_round = self.sync.sample
+            new.on_cover = self.suspend_cover
             self.desk, self.planner, self.check_receipt, self.fifths = new, planner, check, fifths
             self.idle_frame = None
             self.reported_gap = ''
@@ -1179,6 +1199,8 @@ class GapNotice:
 
 
 class Desktop:
+    cover_probe = None
+    on_cover = None
     sample_round = None
     can_swipe = False
     mouse = None
@@ -1201,6 +1223,7 @@ class Desktop:
         self.view = View()
         self.medicine_cache = load_cache(Path(__file__).resolve().parents[1] / '.autobattle' / 'medicine-icons.json')
         self.notice = GapNotice(u)
+        self.cover_probe = lambda bound: occluded(bound[0], self.notice.hwnd)
 
     def down(self, vk):
         # Pause samples F8 once to discard pre-pause edges. A new short press
@@ -1245,16 +1268,27 @@ class Desktop:
     def show_gap(self, bound, text):
         self.notice.update(bound, text)
 
+    def require_clear(self, bound):
+        if self.cover_probe and self.cover_probe(bound):
+            if self.on_cover:
+                self.on_cover()
+            raise Halt()
+
     def frame(self, guard):
         guard()
         bound = self.target()
         point = w.POINT()
         if not bound or not self.u.ClientToScreen(bound[0], c.byref(point)):
             raise Halt()
+        self.require_clear(bound)
         image = self.view.crop(point.x, point.y)
         guard()
-        if self.window() != bound or image.size != SIZE:
+        after = w.POINT()
+        if (self.target() != bound or image.size != SIZE
+                or not self.u.ClientToScreen(bound[0], c.byref(after))
+                or (point.x, point.y) != (after.x, after.y)):
             raise Halt()
+        self.require_clear(bound)
         return image
 
     def mouse_idle_sample(self):
@@ -1267,10 +1301,12 @@ class Desktop:
             guard()
             if self.target() != bound:
                 raise Halt()
+            self.require_clear(bound)
 
         if self.mouse:
             return self.mouse.press(bound, xy, check_target, claim, swipe, double=double,
-                                    restore_guard=lambda: self.target() == bound)
+                                    restore_guard=lambda: self.target() == bound and
+                                    not (self.cover_probe and self.cover_probe(bound)))
         # This Unity client consumes button messages at the OS pointer, even
         # when their LPARAM and a preceding WM_MOUSEMOVE specify another point.
         # Never send an unverified click or a drag through this path.

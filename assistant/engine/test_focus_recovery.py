@@ -50,6 +50,29 @@ class FocusRecovery(unittest.TestCase):
         self.p.tick()
         self.assertEqual(self.d.plays,['skill'])
 
+    def test_overlapping_window_revokes_old_job_until_stable_and_fresh(self):
+        self.boot()
+        self.p.configure(play=True)
+        self.send()
+        self.d.cover_probe = lambda bound: True
+        for _ in range(4):
+            self.p.tick()
+        self.assertTrue(self.p.paused)
+        self.assertEqual(self.p.cover_count, 1)
+        self.assertIsNone(self.p.pending)
+        self.assertIsNone(self.p.focus_since)
+        old = time.perf_counter()
+        self.d.cover_probe = lambda bound: False
+        self.regain()
+        self.send(received=old)
+        self.p.tick()
+        self.assertFalse(self.d.plays)
+        self.p.sync.sample(2)
+        self.p.sync.sample(2)
+        self.send()
+        self.p.tick()
+        self.assertFalse(self.d.plays)
+
     def test_wrong_window_and_bounce_never_resume(self):
         self.boot()
         self.p.configure(play=True)

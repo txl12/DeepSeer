@@ -1237,8 +1237,20 @@ class Desktop:
                 and practice_label(label + timer))
 
     def ranked_text(self, image):
-        lines = self.view.read(image, (1340, 594, 1456, 697), 3, 236, preserve_text=True)
-        return ranked_label(lines)
+        # White and luminous gold are close in luminance. Blue separates them.
+        # Keep the entire two-line label. Do not retry around a conflicting word.
+        box = (1340, 594, 1456, 697)
+        self.ranked_reading = ''
+        for scale, cutoff in ((1, 182), (.75, 152), (1.5, 208), (2, 180)):
+            lines = self.view.read(image, box, scale, cutoff, preserve_text=True, blue=True)
+            if ranked_label(lines):
+                return True
+            if lines:
+                text = ''.join(''.join(t.split()) for t, _ in lines)
+                self.ranked_reading = ''.join(c if c in '开始匹配练习赛购买' else '?' for c in text[:8])
+                if text and text not in '开始匹配':
+                    return False
+        return False
 
     def queue_once(self, guard, note, mode, *, claim=None):
         if mode not in ('practice-match', 'sports-match', 'ranked-loop'):
@@ -1264,7 +1276,7 @@ class Desktop:
                 time.sleep(.28)
                 return False
             if mode == 'ranked-loop' and not self.ranked_text(image):
-                note('未核实排位按钮“开始匹配”，不点击')
+                note(f'未核实排位按钮“开始匹配”，不点击 · 识别为 {self.ranked_reading or "空白"}')
                 time.sleep(.28)
                 return False
             if _ == 0:

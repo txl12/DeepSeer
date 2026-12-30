@@ -290,6 +290,15 @@ class Screens(unittest.TestCase):
         claim.assert_called_once()
         self.d.tap.assert_called_once()
 
+    def test_gold_button_fallback_is_only_for_missing_or_partial_text(self):
+        ok = [('开始', (1394, 620)), ('匹配', (1395, 670))]
+        for first in ([], ok[:1]):
+            self.d.view.read.side_effect = [first, ok]
+            self.assertTrue(self.d.ranked_text(Mock()))
+            self.assertTrue(self.d.view.read.call_args.kwargs['blue'])
+        self.d.view.read.side_effect = [[('购买', (1395, 670))], ok]
+        self.assertFalse(self.d.ranked_text(Mock()))
+
     def test_settle_two_distinct_pages_once_each(self):
         sent = SettlementProgress()
         clock = 100.0

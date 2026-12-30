@@ -428,7 +428,7 @@ class View:
             self.loop.close()
             self.loop = None
 
-    def read(self, image, rect, scale=2, threshold=None, *, preserve_text=False):
+    def read(self, image, rect, scale=2, threshold=None, *, preserve_text=False, blue=False):
         if not self.loop:
             import asyncio
             from winrt.windows.globalization import Language
@@ -441,7 +441,8 @@ class View:
         x, y, right, bottom = rect
         region = image.crop(rect)
         if threshold:
-            region = ImageOps.grayscale(region).point(lambda p: 0 if p >= threshold else 255)
+            channel = region.getchannel('B') if blue else ImageOps.grayscale(region)
+            region = channel.point(lambda p: 0 if p >= threshold else 255)
         if scale != 1:
             region = region.resize((max(1, int(region.width*scale)), max(1, int(region.height*scale))))
         result = self.loop.run_until_complete(self.recognize(region))

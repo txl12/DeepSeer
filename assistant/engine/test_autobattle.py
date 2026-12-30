@@ -581,6 +581,12 @@ class Layout(unittest.TestCase):
                 return self
 
             def load(self):
+                if len(self.taps) < 3:
+                    # The two-button question appears after the third pick.
+                    return {(15, 447): (0, 0, 0),
+                            **{(x, y): (25, 96, 210)
+                               for x in (130, 300, 460, 620, 924, 1080, 1250, 1400)
+                               for edge in (413, 598, 783) for y in range(edge-3, edge+4)}}
                 if (937, 609) in self.taps:
                     return {(15, 447): (0, 0, 0)}
                 return {**{(x, 447): (236, 242, 250) for x in (15, 115, 1440, 1570)},

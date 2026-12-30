@@ -98,12 +98,12 @@ def draft_dialog(rgb):
     return max(rgb(800, 608)) < 170
 
 
-# Full prompts visually checked in the 1600x900 ranked client. Only normalize
-# width and whitespace. Diagnostic observations never authorize new prompts.
+# Full prompts in the 1600x900 ranked client. The lineup wording is the
+# two-frame OCR reading at 12:50:17. No automatic learning from live text.
 VERIFIED_DRAFT_QUESTIONS = {
     'ban': frozenset({'你已经选择三个禁用精灵了,确定禁用吗?'}),
     'starter': frozenset({'确定选择该精灵作为你的首发精灵吗?'}),
-    'lineup': frozenset(),
+    'lineup': frozenset({'你已经选择5个出战精灵了确定出战吗?'}),
 }
 _DRAFT_VETO = (
     '购买', '付费', '支付', '充值', '消耗', '花费', '钻石', '金币', '点券', '赛尔豆',
@@ -384,12 +384,30 @@ _STARTER_DARK = ((767,181),(787,181),(765,189),(769,189),(767,191),(765,193),
                  (797,203))
 
 
+def starter_heading(rgb):
+    """The unobscured two-character glyph, independently of Windows OCR.
+
+    The ranked starter panel matched 17/17 light and 13/13 dark samples.
+    The same characters behind a modal peak below the brightness threshold.
+    """
+    try:
+        return (all(min(rgb(*p)) >= 180 for p in _STARTER_LIGHT)
+                and all(max(rgb(*p)) < 205 for p in _STARTER_DARK))
+    except (TypeError, ValueError, KeyError, IndexError):
+        return False
+
+
 def timeout_draft_geometry(rgb):
     """Recognize only the single-central-button overlay, not authorization."""
     def near(x,y,color):
         return all(abs(a-b)<=16 for a,b in zip(rgb(x,y),color))
     try:
-        if not (all(near(x,y,(145,170,231)) for x in (15,400,1200,1580) for y in (340,557))
+        # The user's combat crop has a translucent strip across x=400.
+        # Only allow that exact alternate shade at BOTH edges of the strip.
+        strip = (all(near(400,y,(145,170,231)) for y in (340,557))
+                 or all(all(abs(a-b)<=3 for a,b in zip(rgb(400,y),(164,185,235)))
+                        for y in (340,557)))
+        if not (strip and all(near(x,y,(145,170,231)) for x in (15,1200,1580) for y in (340,557))
                 and all(near(x,447,(236,242,250)) for x in (15,1580))
                 and all(near(x,606,(57,85,151)) for x in (730,745,849,869))):
             return False
@@ -401,6 +419,27 @@ def timeout_draft_geometry(rgb):
         return True
     except (TypeError,ValueError,IndexError,KeyError):
         return False
+
+
+def starter_timeout_dialog(view, image, rgb):
+    """The exact two-line notice seen as lineup started and over round one."""
+    if not timeout_draft_geometry(rgb):
+        return None
+    for box, scale, threshold, expected in (
+            (_TIMEOUT_BODY, 1, None, (
+                ('你由于超时没有选择自己的首发精灵,我们随机帮你选择了首发', (799, 439)),
+                ('精灵!', (792, 467)))),
+            (_TIMEOUT_TITLE, 2, 175, (('提示', (800, 286)),)),
+            (_TIMEOUT_BUTTON, 2, None, (('确认', (799, 609)),))):
+        rows = view.read(image, box, scale, threshold, preserve_text=True)
+        if len(rows) != len(expected):
+            return None
+        for (raw, xy), (word, center) in zip(rows, expected):
+            if (not isinstance(raw, str) or not _inside(xy, box)
+                    or any(abs(a-b) > 12 for a,b in zip(xy, center))
+                    or ''.join(unicodedata.normalize('NFKC', raw).split()) != word):
+                return None
+    return rows[0][1]
 
 
 def timeout_draft_dialog(view, image, rgb, phase):

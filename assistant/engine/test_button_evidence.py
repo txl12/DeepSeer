@@ -78,11 +78,11 @@ class ButtonEvidence(unittest.TestCase):
                         {phase: frozenset({raw, raw.replace('？', '?')})}):
                 self.assertIsNone(draft_question(phase, raw))
 
-    def drive(self, observed, allowed):
+    def drive(self, observed, allowed, *, phase='ban', slots=(1,)):
         d = Desktop.__new__(Desktop)
         d.wait_panel = Mock()
         counter = count()
-        d.frame = lambda _: min(next(counter), len(observed) - 1)
+        d.frame = lambda _: min(next(counter) - len(slots), len(observed) - 1)
         d.tap = Mock()
         def read(i, rect, scale, *, preserve_text):
             self.assertTrue(preserve_text)
@@ -92,15 +92,25 @@ class ButtonEvidence(unittest.TestCase):
         with ExitStack() as st:
             st.enter_context(patch.dict('vision.VERIFIED_DRAFT_QUESTIONS', {'ban': frozenset(allowed)}))
             st.enter_context(patch('controller.pixels', side_effect=lambda x: x))
-            st.enter_context(patch('controller.draft_dialog', side_effect=lambda x: observed[x][1]))
+            st.enter_context(patch('controller.draft_dialog', side_effect=lambda x: x >= 0 and observed[x][1]))
+            st.enter_context(patch('controller.draft_board', side_effect=lambda x: x < 0))
             st.enter_context(patch('controller.time.sleep'))
-            d.draft(SimpleNamespace(phase='ban', slots=(1,)), Mock(), Mock(), notes.append)
+            d.draft(SimpleNamespace(phase=phase, slots=slots), Mock(), Mock(), notes.append)
         return sum(call.args[0] == PT for call in d.tap.call_args_list), notes
 
     def test_stuck_modal_gets_at_most_one_confirmation(self):
         taps, notes = self.drive([(BAN_FIXTURE, True)] * 12, [BAN_FIXTURE])
         self.assertEqual(taps, 1)
         self.assertTrue(any('等待阶段回执' in x and '已发送一次' in x for x in notes))
+
+    def test_lineup_needs_five_distinct_picks_and_two_exact_frames(self):
+        complete = LINEUP_FIXTURE + '？'
+        for slots, text, expected in [((1,2,3,4,5), complete, 1),
+                                      ((1,2,3,4), complete, 0),
+                                      ((1,2,3,4,4), complete, 0),
+                                      ((1,2,3,4,5), LINEUP_FIXTURE, 0)]:
+            taps, _ = self.drive([(text, True)]*2, [], phase='lineup', slots=slots)
+            self.assertEqual(taps, expected)
 
     def test_changed_question_geometry_or_currency_discards_confirmation(self):
         for replacement in [(BAN_FIXTURE + '？', True), (BAN_FIXTURE + '￥1', True),

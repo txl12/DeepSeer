@@ -1208,6 +1208,9 @@ class Desktop:
         for _ in range(2):
             image = self.frame(guard)
             rgb = pixels(image)
+            if vision.timeout_draft_geometry(rgb) and self.handle_starter_notice(image, guard, note):
+                time.sleep(.18)
+                return False
             if competitive(rgb):
                 if progress.ranked:
                     if practice_banner(rgb):
@@ -1245,6 +1248,7 @@ class Desktop:
                 if not progress.advance(page, note):
                     return False  # Page already retired; never press it again.
                 if xy is None:
+                    self.starter_notice_sent = False
                     return True  # Both frames verified lobby; queue rechecks OCR.
                 attempt = progress.attempts.get(page)
                 if attempt:
@@ -1352,6 +1356,30 @@ class Desktop:
             time.sleep(.055)
         raise Halt()
 
+    starter_notice_sent = False
+
+    def handle_starter_notice(self, image, guard, note):
+        """A previous phase's informational modal may survive into combat."""
+        first = vision.starter_timeout_dialog(self.view, image, pixels(image))
+        guard()
+        if not first:
+            return False
+        if self.starter_notice_sent:
+            return True
+        time.sleep(.12)
+        current = self.frame(guard)
+        second = vision.starter_timeout_dialog(self.view, current, pixels(current))
+        guard()
+        if not second or not same_button(first, second):
+            return True
+
+        def claim():
+            self.starter_notice_sent = True
+
+        self.tap(second, guard, claim)
+        note('首发超时提示已发送一次确认，重新核实当前页面')
+        return True
+
     def starter_board(self, image):
         # A generic twelve-pet board also appears during lineup. Require the
         # actual starter heading, not merely the shared card-grid geometry.
@@ -1362,7 +1390,8 @@ class Desktop:
         headings = [''.join(t.split()) for t, _ in header]
         if any('出战' in t or '禁用' in t for t in headings):
             return False
-        return headings.count('首发') == 1 or ''.join(headings) == '选择首发精灵'
+        return (''.join(headings) in ('首发', '首发精灵', '选择首发精灵')
+                or vision.starter_heading(rgb))
 
     def draft_timeout_once(self, guard, note, sent, acknowledged, claim, acknowledge):
         # Only the exact user-observed, single-button notice is actionable.
@@ -1410,26 +1439,37 @@ class Desktop:
 
         def ready(image):
             rgb = pixels(image)
-            if plan.phase == 'starter':
-                if vision.timeout_draft_geometry(rgb):
+            if vision.timeout_draft_geometry(rgb):
+                if plan.phase == 'starter':
                     raise DraftNotice()
+                if plan.phase == 'lineup':
+                    self.handle_starter_notice(image, guard, note)
+                return False
+            if draft_dialog(rgb):
+                return False
+            if plan.phase == 'starter':
                 return self.starter_board(image)
             if draft_board(rgb):
                 return True
             header = self.view.read(image, (670, 90, 930, 239))
             return expected in ''.join(t for t, _ in header)
 
-        self.wait_panel(guard, ready)
+        try:
+            self.wait_panel(guard, ready)
+        except DraftNotice:
+            raise
+        except Halt:
+            guard()
+            note(f'{plan.phase} 未连续核实选人面板，未点槽位')
+            return
         # Allow the phase transition to finish before selecting a group.
         time.sleep(.24)
         for i, slot in enumerate(plan.slots):
-            if plan.phase == 'starter':
-                # The only starter slot has not been claimed yet.
-                image = self.frame(guard)
-                if vision.timeout_draft_geometry(pixels(image)):
-                    raise DraftNotice()
-                if not self.starter_board(image):
-                    raise Halt()
+            # A prompt appearing part way through a group must not receive
+            # a slot click. No repeated selection after the first claim.
+            image = self.frame(guard)
+            if not ready(image):
+                raise Halt()
             xy = draft_slot(plan.phase, slot)
             self.tap(xy, guard, claim if i == 0 else None)
             note(f'{plan.phase} 已点击第 {slot} 格')
@@ -1446,6 +1486,8 @@ class Desktop:
                 lines = self.view.read(image, (467, 397, 1133, 508), 2, preserve_text=True)
                 text = ''.join(t for t, _ in lines)
                 question = draft_question(plan.phase,text)
+                if plan.phase == 'lineup' and len(set(plan.slots)) != 5:
+                    question = None
                 candidate = draft_observation(plan.phase,text)
                 guard()
             if previous is not None:
@@ -1704,6 +1746,9 @@ class Desktop:
 
         def menu(image):
             rgb = pixels(image)
+            if vision.timeout_draft_geometry(rgb):
+                self.handle_starter_notice(image, guard, note)
+                return None
             if medicine_tab(rgb) and countdown(rgb):
                 return 'medicine'
             return self.battle_bar(image, rgb)

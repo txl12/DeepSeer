@@ -122,6 +122,44 @@ class StarterNoticeTests(unittest.TestCase):
         self.assertFalse(self.desktop.ban_notice_sent)
         self.desktop.tap.assert_not_called()
 
+    def test_priority_requires_two_live_panels_after_confirmation(self):
+        d = self.desktop
+        probe = lambda: d.priority_notice(self.guard, self.note, (False, 7))
+        self.assertTrue(probe())
+        self.assertEqual(d.awaiting_notice, 'starter')
+        d.frame.return_value = Mock()
+        d.frame.return_value.load.return_value = {}
+        d.battle_bar = Mock(side_effect=[None, 'bench', 'skills', 'skills'])
+        for _ in range(3):
+            self.assertTrue(probe())
+            self.assertTrue(d.awaiting_notice)
+        self.assertFalse(probe())
+        self.assertIsNone(d.awaiting_notice)
+        self.assertIn('双帧核实战斗', self.note.call_args.args[0])
+        d.frame.return_value = notice()
+        self.assertTrue(probe())
+        d.tap.assert_called_once()
+
+    def test_identical_notice_can_retry_once_only_after_delay(self):
+        self.first.lines[BODY] = self.second.lines[BODY] = [(TEXT, (792, 453))]
+        with patch('controller.time.perf_counter') as clock:
+            for at, count in ((1, 1), (2, 1), (2.5, 2), (4, 2), (9, 2)):
+                clock.return_value = at
+                self.assertTrue(self.handle())
+                self.assertEqual(self.desktop.tap.call_count, count)
+        self.assertIn('已重试一次', self.note.call_args.args[0])
+
+    def test_unrecognized_modal_blocks_and_does_not_inherit_retry(self):
+        d = self.desktop
+        with patch('controller.time.perf_counter', return_value=1):
+            self.assertTrue(d.priority_notice(self.guard, self.note, (False, 7)))
+        d.frame.return_value = notice()
+        d.frame.return_value.lines[BODY] = [('是否支付？', (792, 453))]
+        self.assertTrue(d.priority_notice(self.guard, self.note, (False, 7)))
+        self.assertIsNone(d.notice_retry)
+        self.assertTrue(self.handle())
+        d.tap.assert_called_once()
+
     def test_second_frame_change_blocks_tap_and_does_not_claim(self):
         self.second.lines[BUTTON] = [('确认', (808, 609))]
         self.assertTrue(self.handle())

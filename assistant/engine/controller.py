@@ -138,6 +138,9 @@ class Pilot:
         self.timeout_sent = set()
         self.timeout_acknowledged = set()
         self.timeout_poll = 0
+        self.next_notice_check = 0
+        self.notice_blocking = False
+        self.notice_epoch = None
         self.draft_stage = -1
         self.timeout_seq = 0
         self.timeout_waiting = False
@@ -356,6 +359,7 @@ class Pilot:
                 return
             if self.duplicate_group(msg):
                 self.capture_draft_timeout(msg)
+                self.notice_epoch = self.menu_epoch
                 return
             self.cancel()
             if self.panel_mode and msg.get('type') in ('bp_snapshot', 'battle_snapshot'):
@@ -441,6 +445,8 @@ class Pilot:
         self.draft_stage = -1
         self.timeout_seq = 0
         self.timeout_waiting = False
+        self.next_notice_check = 0
+        self.notice_blocking = False
         self.started = False
         self.queue_match = False
         self.queued_until = 0
@@ -564,6 +570,7 @@ class Pilot:
                 return
         self.session = (draft, bid)
         self.capture_draft_timeout(msg)
+        self.notice_epoch = self.menu_epoch
         if not draft:
             if not self.sync.snapshot(data):
                 self.note('回合数据倒退或不完整，忽略本次建议')
@@ -665,6 +672,40 @@ class Pilot:
         if self.bound != self.desk.window():
             self.suspend_focus()
             raise Halt()
+
+    def poll_notice(self):
+        """Inspect blocked screens on the input thread, even without a plan."""
+        observe = getattr(self.desk, 'priority_notice', None)
+        scope, epoch = self.session, self.menu_epoch
+        if (not observe or not scope or not self.auto_play or not self.started
+                or self.notice_epoch != epoch
+                or not (self.ranked_loop or self.practice_bid == scope[1])
+                or self.lobby_only or self.timeout_context is not None):
+            return False
+        if scope[0] and self.draft_stage < DRAFT.index('starter'):
+            return False
+        now = time.perf_counter()
+        if now < self.next_notice_check and (self.notice_blocking or not self.pending):
+            return self.notice_blocking
+
+        def verify():
+            self.check_window()
+            if (self.menu_epoch != epoch or self.session is not scope
+                    or not self.auto_play or not self.started):
+                raise Halt()
+            return True
+
+        verify()
+        try:
+            self.notice_blocking = observe(verify, self.note, scope)
+            verify()
+            self.next_notice_check = now + ROUND_POLL
+            return self.notice_blocking
+        except MouseBusy as reason:
+            self.defer_mouse(reason)
+        except BlockedInput as reason:
+            self.pause(str(reason) or '游戏提示被遮挡')
+        return True
 
     def queue_blocked(self):
         # Both the menu entry and the final guard before DOWN must agree
@@ -867,6 +908,8 @@ class Pilot:
                 self.stop.set()
                 self.note('未收到匹配回执，停止托管，不重复点击')
             return
+        if self.poll_notice():
+            return
         if self.recover_ranked_card():
             return
         if self.queue_match and not self.started:
@@ -934,7 +977,8 @@ class Pilot:
         except DraftNotice:
             # Do not click through a newly opened modal. The authorized
             # starter-notice observer runs on the next tick.
-            retry_job = (self.timeout_context is not None and job is self.pending
+            retry_job = ((self.timeout_context is not None or hasattr(self.desk, 'priority_notice'))
+                         and job is self.pending
                          and plan.key not in self.sent)
             if not retry_job:
                 self.note('选人提示尚未核实，请手动确认')
@@ -1437,10 +1481,10 @@ class Desktop:
                     return False
                 if not progress.advance(page, note):
                     return False  # Page already retired; never press it again.
+                self.notice_passed(note, page)
                 if xy is None:
                     progress.ranked_lobby = bool(lobby_mode)
-                    self.starter_notice_sent = False
-                    self.ban_notice_sent = False
+                    self.reset_notices()
                     return True  # Both frames verified lobby; queue rechecks OCR.
                 attempt = progress.attempts.get(page)
                 if attempt:
@@ -1552,6 +1596,49 @@ class Desktop:
 
     starter_notice_sent = False
     ban_notice_sent = False
+    notice_bid = None
+    awaiting_notice = None
+    notice_retry = None
+    notice_next_page = None
+
+    def reset_notices(self, bid=None):
+        self.notice_bid = bid
+        self.starter_notice_sent = self.ban_notice_sent = False
+        self.awaiting_notice = self.notice_retry = self.notice_next_page = None
+
+    def priority_notice(self, guard, note, scope):
+        draft, bid = scope
+        if self.notice_bid != bid:
+            self.reset_notices(bid)
+        image = self.frame(guard)
+        rgb = pixels(image)
+        if vision.timeout_draft_geometry(rgb):
+            self.notice_next_page = None
+            if not self.handle_starter_notice(image, guard, note):
+                self.notice_retry = None
+                note('单按钮提示正文未核实，暂停面板操作')
+            return True
+        if not self.awaiting_notice:
+            return False
+        self.notice_retry = None
+        # Absence alone (including a transition to a black frame) is not
+        # proof. Verify a live, unobscured board twice before resuming.
+        if draft:
+            page = '选人' if draft_board(rgb) and not draft_dialog(rgb) else None
+        else:
+            page = self.battle_bar(image, rgb)
+        guard()
+        if page and page == self.notice_next_page:
+            self.notice_passed(note, '选人' if draft else '战斗')
+            return False
+        self.notice_next_page = page
+        return True
+
+    def notice_passed(self, note, page):
+        if self.awaiting_notice:
+            name = '禁用' if self.awaiting_notice == 'ban' else '首发'
+            note(f'{name}超时提示已消失，双帧核实{page}页面')
+            self.awaiting_notice = self.notice_retry = self.notice_next_page = None
 
     def handle_starter_notice(self, image, guard, note):
         """A previous phase's informational modal may survive into combat."""
@@ -1567,20 +1654,32 @@ class Desktop:
         guard()
         if not first:
             return False
-        if getattr(self, field):
-            return True
+        retry = getattr(self, field)
+        if retry:
+            if self.awaiting_notice != phase or not self.notice_retry:
+                return True
+            original, sent_at = self.notice_retry
+            if time.perf_counter() - sent_at < 1.2 or not same_button(first, original):
+                return True
         time.sleep(.12)
         current = self.frame(guard)
         second = detect(self.view, current, pixels(current))
         guard()
-        if not second or not same_button(first, second):
+        if (not second or not same_button(first, second)
+                or (retry and not same_button(original, second))):
             return True
 
         def claim():
             setattr(self, field, True)
+            self.awaiting_notice = phase
+            self.notice_next_page = None
+            self.notice_retry = None if retry else (second, time.perf_counter())
 
+        if self.awaiting_notice and self.awaiting_notice != phase:
+            self.notice_passed(note, f'下一条{label}提示')
         self.tap(second, guard, claim)
-        note(f'{label}超时提示已发送一次确认，重新核实当前页面')
+        action = '已重试一次确认' if retry else '已发送一次确认'
+        note(f'{label}超时提示{action}，重新核实当前页面')
         return True
 
     def starter_board(self, image):
@@ -1662,6 +1761,7 @@ class Desktop:
 
         try:
             self.wait_panel(guard, ready)
+            self.notice_passed(note, '选人')
         except DraftNotice:
             raise
         except Halt:
@@ -1962,6 +2062,7 @@ class Desktop:
         panel = self.ready_turn(plan, guard, menu, note)
         if not panel:
             return
+        self.notice_passed(note, '战斗')
         # A failed item can leave the medicine tray open into the next turn.
         # Never mistake its generic blue controls for the skill bar.
         if plan.kind == 'skill' and panel == 'medicine':

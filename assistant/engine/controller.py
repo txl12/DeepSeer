@@ -103,20 +103,20 @@ class Pilot:
         self.practice_panel = queue_match in ('practice-panel', 'practice-panel-manual')
         self.manual_first = queue_match in ('panel', 'practice-panel-manual')
         self.panel_mode = queue_match == 'panel' or self.practice_panel
-        self.single_ranked = queue_match == 'ranked-one'
+        self.single_game = queue_match in ('ranked-one', 'practice-one')
         self.ranked_loop = queue_match in ('ranked-loop', 'ranked-two', 'ranked-one')
-        self.limited_mode = {'practice-two': 'practice-match', 'ranked-two': 'ranked-loop',
-                             'ranked-one': 'ranked-loop'}.get(queue_match)
-        self.queue_limit = 1 if self.single_ranked else 2 if self.limited_mode else None
+        self.limited_mode = {'practice-one': 'practice-match', 'practice-two': 'practice-match',
+                             'ranked-one': 'ranked-loop', 'ranked-two': 'ranked-loop'}.get(queue_match)
+        self.queue_limit = 1 if self.single_game else 2 if self.limited_mode else None
         self.queue_claims = 0
         self.single_practice = queue_match == 'practice-match'
         self.match_name = '排位赛' if self.ranked_loop else '练习赛'
         self.loop_name = '连续排位' if self.ranked_loop else '连续练习'
         self.next_mode = 'ranked-loop' if self.ranked_loop else 'practice-match'
-        practice_loop = queue_match in ('practice-loop', 'practice-two')
+        practice_loop = queue_match in ('practice-loop', 'practice-one', 'practice-two')
         self.loop = self.ranked_loop or practice_loop or self.panel_mode
         self.auto_play = queue_match != 'panel' and not self.lobby_only
-        self.auto_next = (self.ranked_loop and not self.single_ranked) or practice_loop or self.practice_panel
+        self.auto_next = ((self.ranked_loop or practice_loop) and not self.single_game) or self.practice_panel
         self.queue_match = False if self.manual_first or self.lobby_only else self.next_mode if self.loop else queue_match
         self.play_after = 0
         self.next_after = 0
@@ -162,7 +162,8 @@ class Pilot:
         mode = (f'{self.loop_name}赛，F9 暂停' if self.loop else '练习赛匹配' if queue_match == 'practice-match'
                 else '竞技匹配' if queue_match else '手动开局')
         self.note('仅退出已核实的积分页，不匹配、不出招，F9 取消' if self.lobby_only else
-                  '排位赛限一局 · 影响段位和积分，自动下一局已关，F9 暂停' if self.single_ranked else
+                  '排位赛限一局 · 影响段位和积分，自动下一局已关，F9 暂停' if queue_match == 'ranked-one' else
+                  '练习赛限一局 · 不匹配排位，自动下一局已关，F9 暂停' if queue_match == 'practice-one' else
                   '排位赛限两局 · 影响段位和积分，F9 暂停' if self.queue_limit and self.ranked_loop else
                   '练习赛限两局 · 仅清理启动时的旧排位积分页，不匹配排位，F9 暂停' if self.queue_limit else
                   '练习赛专用面板，请手动开始首局练习赛' if self.practice_panel and self.manual_first else
@@ -425,7 +426,7 @@ class Pilot:
             self.stop.set()
             return
         self.retire_match(bid, outcome['winner'])
-        if not (self.auto_next or self.single_ranked) or received < self.next_after:
+        if not (self.auto_next or self.single_game) or received < self.next_after:
             self.settle_until = 0
             self.note('本局已结束，等待手动开局' if not self.paused else '暂停 · 本局已结束')
             return
@@ -468,10 +469,10 @@ class Pilot:
     def recover_ranked_card(self):
         """Detect a stranded final score. Do not manufacture a server receipt."""
         cleanup = (self.queue_limit and not self.queue_claims and self.session is None)
-        if self.single_ranked and not self.queue_claims:
+        if self.single_game and not self.queue_claims:
             return False  # Never accept an old score as the authorized single game.
         if (not (self.ranked_loop or cleanup or self.lobby_only)
-                or not (self.auto_next or self.lobby_only or self.single_ranked) or self.queued_until
+                or not (self.auto_next or self.lobby_only or self.single_game) or self.queued_until
                 or self.pending or self.settle_until or time.perf_counter() < self.next_card_check):
             return False
         session, epoch = self.session, self.menu_epoch
@@ -485,7 +486,7 @@ class Pilot:
         def verify():
             self.check_window()
             if (self.session != session or self.menu_epoch != epoch or self.pending
-                    or not (self.auto_next or self.lobby_only or self.single_ranked)
+                    or not (self.auto_next or self.lobby_only or self.single_game)
                     or self.queued_until or self.settle_until):
                 raise Halt()
 
@@ -857,7 +858,7 @@ class Pilot:
         def verify():
             self.check_window()
             if (self.started or self.settle_until != deadline
-                    or self.menu_epoch != epoch or not (self.auto_next or self.lobby_only or self.single_ranked)
+                    or self.menu_epoch != epoch or not (self.auto_next or self.lobby_only or self.single_game)
                     or (self.lobby_only and not self.settled_pages.visual_card)):
                 raise Halt()
             if time.perf_counter() >= deadline:
@@ -875,10 +876,10 @@ class Pilot:
                         self.note(f'已核实{mode}大厅，结束恢复，未匹配')
                         self.stop.set()
                         return
-                    if self.single_ranked or (self.queue_limit and self.queue_claims >= self.queue_limit):
+                    if self.single_game or (self.queue_limit and self.queue_claims >= self.queue_limit):
                         self.auto_next = self.queue_match = False
                         self.stop.set()
-                        self.note('单局排位赛结算完成，已返回大厅，不再匹配' if self.single_ranked
+                        self.note(f'单局{self.match_name}结算完成，已返回大厅，不再匹配' if self.single_game
                                   else f'两局{self.match_name}结算完成，停止自动下一局')
                         return
                     self.queue_match = self.next_mode
@@ -978,7 +979,7 @@ class Pilot:
 
                     def check_menu():
                         self.guard()
-                        if self.menu_epoch != epoch or not (self.auto_next or self.single_ranked):
+                        if self.menu_epoch != epoch or not (self.auto_next or self.single_game):
                             raise Halt()
                     self.desk.queue_once(check_menu, self.note, self.next_mode, claim=self.claim_queue)
                 elif self.single_practice:

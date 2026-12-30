@@ -190,6 +190,30 @@ class PracticeLoop(unittest.TestCase):
             self.assertFalse(self.d.queues)
             self.d.settle.assert_not_called()
 
+    def test_one_practice_settles_without_auto_next(self):
+        self.boot('practice-one')
+        p = self.p
+        self.assertFalse(p.auto_next or p.settled_pages.ranked)
+        self.d.ranked_card_evidence.return_value = SCORE_CARD
+        p.tick()
+        self.d.ranked_card_evidence.assert_not_called()
+        self.assertEqual((p.queue_claims, p.queue_limit), (1, 1))
+        for msg in (pair(1, draft), pair(1)):
+            self.send(*msg)
+            self.assertEqual(p.practice_bid, 1)
+            self.assertFalse(p.auto_next)
+            p.tick()
+        self.send(*pair(1, winner='player'))
+        self.assertFalse(p.auto_next)
+        p.tick()
+        self.assertTrue(p.stop.is_set())
+        self.assertEqual(p.finished, {1})
+        self.d.keys.add(F8)
+        p.tick()
+        self.assertEqual(self.d.queues, ['practice-match'])
+        self.assertEqual(self.d.settle.call_count, 1)
+        self.assertFalse(p.auto_next or p.queue_match)
+
     def test_one_ranked_settles_without_auto_next(self):
         self.boot('ranked-one')
         p = self.p
@@ -211,15 +235,17 @@ class PracticeLoop(unittest.TestCase):
         self.assertEqual(self.d.settle.call_count, 1)
         self.assertFalse(p.auto_next or p.queue_match)
 
-    def test_single_ranked_missing_receipt_cannot_requeue(self):
-        self.boot('ranked-one')
-        p = self.p
-        p.tick()
-        p.queued_until = time.perf_counter() - 1
-        p.tick()
-        self.assertTrue(p.stop.is_set())
-        self.assertFalse(p.auto_next)
-        self.assertEqual(self.d.queues, ['ranked-loop'])
+    def test_single_missing_receipt_cannot_requeue(self):
+        for mode, entry in [('ranked-one', 'ranked-loop'), ('practice-one', 'practice-match')]:
+            with self.subTest(mode=mode):
+                self.boot(mode)
+                p = self.p
+                p.tick()
+                p.queued_until = time.perf_counter() - 1
+                p.tick()
+                self.assertTrue(p.stop.is_set())
+                self.assertFalse(p.auto_next)
+                self.assertEqual(self.d.queues, [entry])
 
     def test_two_ranked_only_then_stop_after_lobby_even_on_f8(self):
         self.boot('ranked-two')
@@ -295,7 +321,7 @@ class PracticeLoop(unittest.TestCase):
         self.assertEqual(self.d.queues, ['ranked-loop'] * 2)
 
     def test_no_takeover_without_own_queue_even_after_blocked_single_practice(self):
-        for mode in ('practice-match', 'ranked-loop'):
+        for mode in ('practice-match', 'practice-one', 'ranked-loop'):
             self.boot(mode)
             self.d.queue_once = Mock(side_effect=BlockedInput('匹配模式不符'))
             self.p.tick()

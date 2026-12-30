@@ -490,7 +490,7 @@ def receipt(plan, msg):
 
 QUEUE_MODES = {'sports': False, 'sports-match': 'sports-match', 'panel': 'panel', 'practice-panel': 'practice-panel', 'practice-panel-manual': 'practice-panel-manual',
                'practice-match': 'practice-match', 'practice-two': 'practice-two',
-               'practice-loop': 'practice-loop',
+               'practice-loop': 'practice-loop', 'practice-one': 'practice-one',
                'ranked-one': 'ranked-one', 'ranked-two': 'ranked-two', 'ranked-loop': 'ranked-loop'}
 
 

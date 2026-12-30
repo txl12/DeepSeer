@@ -29,7 +29,8 @@ class PracticeLauncher(unittest.TestCase):
     def test_loop_and_existing_modes_start_once_only(self):
         caps = {38319: 0}
         for mode, queue in [('practice-loop', 'practice-loop'), ('practice-match', 'practice-match'),
-                            ('practice-two', 'practice-two'), ('ranked-two', 'ranked-two'),
+                            ('practice-one', 'practice-one'), ('practice-two', 'practice-two'),
+                            ('ranked-two', 'ranked-two'),
                             ('ranked-loop', 'ranked-loop'), ('ranked-one', 'ranked-one'),
                             ('sports-match', 'sports-match'), ('sports', False), ('panel', 'panel'),
                             ('practice-panel', 'practice-panel'), ('practice-panel-manual', 'practice-panel-manual')]:
@@ -74,6 +75,7 @@ class PracticeLauncher(unittest.TestCase):
                          'echo reached-stub\nexit /b 0\n:usage\nexit /b 2\n',
                          encoding='ascii')
         for args, mode in [([], 'practice-match'), (['loop'], 'practice-loop'),
+                           (['practice-one'], 'practice-one'), (['practice-one', 'ranked'], None),
                            (['practice-two'], 'practice-two'), (['practice-two', 'ranked'], None),
                            (['ranked'], 'sports-match'), (['ranked-loop'], 'ranked-loop'),
                            (['ranked-one'], 'ranked-one'), (['ranked-one', 'ranked-loop'], None),
@@ -97,7 +99,8 @@ class PracticeLauncher(unittest.TestCase):
         options = re.findall(r'if /I "%~1"=="([\w-]+)" set "DEEPSEER_AUTOPLAY=([\w-]+)"', before_start)
         self.assertEqual(dict(options), {
             'panel': 'panel', 'practice': 'practice-match', 'loop': 'practice-loop',
-            'practice-two': 'practice-two', 'ranked-two': 'ranked-two', 'ranked-one': 'ranked-one',
+            'practice-one': 'practice-one', 'practice-two': 'practice-two',
+            'ranked-two': 'ranked-two', 'ranked-one': 'ranked-one',
             'watch': 'sports', 'ranked': 'sports-match', 'ranked-loop': 'ranked-loop',
             'practice-panel': 'practice-panel', 'practice-panel-manual': 'practice-panel-manual',
         })
@@ -106,6 +109,13 @@ class PracticeLauncher(unittest.TestCase):
         wrapper = (base / 'Practice-Loop.cmd').read_text(encoding='ascii')
         self.assertIn('if not [%1]==[]', wrapper)
         self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" loop')
+
+    def test_single_practice_wrapper_takes_no_options(self):
+        base = Path(__file__).resolve().parents[1]
+        wrapper = (base / 'Practice-One.cmd').read_text(encoding='ascii')
+        self.assertIn('if not [%1]==[]', wrapper)
+        self.assertIn('exit /b 2', wrapper)
+        self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" practice-one')
 
     def test_practice_two_wrapper_takes_no_options_and_announces_limit(self):
         base = Path(__file__).resolve().parents[1]

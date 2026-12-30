@@ -133,8 +133,10 @@ def draft_board(rgb):
 
 def countdown(rgb):
     dark = sum(max(rgb(x, 292)) < 170 for x in (752, 760, 840, 848))
+    if dark < 3:
+        return False
     white = sum(min(rgb(x, y)) > 216 for y in range(261, 326, 5) for x in range(776, 826, 5))
-    return dark >= 3 and 4 <= white <= 100
+    return 4 <= white <= 100
 
 
 def bar(rgb):

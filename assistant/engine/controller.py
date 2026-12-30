@@ -4,10 +4,10 @@ from ctypes import wintypes as w
 import time
 import threading
 from pathlib import Path
-from seer_catalog import load_fifths
 
 from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
 from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
+from seer_catalog import load_fifths
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
                     draft_slot, medicine, draft_dialog, draft_question, draft_observation, practice_banner,
@@ -15,6 +15,8 @@ from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board
 
 F8, F9 = 0x77, 0x78
 ROUND_POLL = .32
+ROUND_RECT = (737, 74, 860, 112)
+IDLE_RECHECK = 1.6
 FOCUS_STABLE = .25
 MOUSE_STABLE = .25
 
@@ -125,6 +127,8 @@ class Pilot:
         self.timeout_waiting = False
         self.sync = RoundSync()
         self.next_read = 0
+        self.idle_frame = None
+        self.idle_until = 0
         self.reported_gap = ''
         self.notice_enabled = True
         self.blocked = ''
@@ -615,7 +619,20 @@ class Pilot:
             if self.pending is not expected or self.sync is not clock:
                 raise Halt()
 
-        self.desk.read_turn(self.desk.frame(idle), idle)
+        image = self.desk.frame(idle)
+        # Only skip idle OCR after two actual samples agree with the recorder.
+        # Never fabricate a sample or reuse a reading to authorize input.
+        stamp = None
+        if expected is None and hasattr(image, 'crop'):
+            stamp = (clock, clock.data, image.crop(ROUND_RECT).tobytes())
+            if (clock.screen == clock.candidate == clock.data and
+                    stamp == self.idle_frame and now < self.idle_until):
+                return
+        self.idle_frame = None
+        shown = self.desk.read_turn(image, idle)
+        if stamp and shown == clock.screen == clock.candidate == clock.data:
+            self.idle_frame = stamp
+            self.idle_until = now + IDLE_RECHECK
 
     def show_gap(self):
         active = self.bound and not self.paused and not self.stop.is_set()
@@ -1369,7 +1386,7 @@ class Desktop:
 
     def read_turn(self, image, guard, *, strict=False):
         for scale in ((4, 3) if strict else (4,)):
-            shown = visible_round(self.view.read(image, (737, 74, 860, 112), scale))
+            shown = visible_round(self.view.read(image, ROUND_RECT, scale))
             guard()
             if shown:
                 break

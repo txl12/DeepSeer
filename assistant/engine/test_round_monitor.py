@@ -5,7 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from autobattle import Plan
-from controller import Desktop, Pilot, ROUND_POLL
+from controller import Desktop, Pilot, ROUND_POLL, ROUND_RECT
+from vision import countdown
 
 
 class Screen(Desktop):
@@ -35,7 +36,10 @@ class Screen(Desktop):
         guard()
         self.frames += 1
         panel, turn = self.scene(self.frames)
-        return SimpleNamespace(load=lambda: {(0, 0): panel}, turn=turn)
+        def crop(rect):
+            assert rect == ROUND_RECT
+            return SimpleNamespace(tobytes=lambda: str(turn).encode())
+        return SimpleNamespace(load=lambda: {(0, 0): panel}, turn=turn, crop=crop)
 
     def read(self, image, rect, *opts):
         self.reads.append((self.elapsed, image.turn))
@@ -74,6 +78,50 @@ class RoundMonitor(unittest.TestCase):
         self.assertIsNone(self.pilot.pending)
         self.assertIn('画面第 2 回合', self.screen.notice)
         self.assertLess(self.screen.elapsed, 1)
+
+    def poll(self, turn, count):
+        d = self.screen
+        d.scene = lambda _: ('skills', turn)
+        with patch('controller.time.perf_counter', lambda: d.elapsed):
+            for _ in range(count):
+                d.elapsed += ROUND_POLL + .01
+                self.pilot.tick()
+
+    def test_idle_unchanged_clock_still_samples_twice_and_rechecks(self):
+        self.poll(1, 10)
+        self.assertEqual(self.screen.frames, 10)
+        self.assertEqual([t for _, t in self.screen.reads], [1, 1, 1])
+        self.poll(2, 1)
+        self.assertFalse(self.pilot.sync.gap)
+        self.poll(2, 1)
+        self.assertTrue(self.pilot.sync.gap)
+        self.poll(1, 2)
+        self.assertFalse(self.pilot.sync.gap)
+        self.assertEqual([t for _, t in self.screen.reads[-4:]], [2, 2, 1, 1])
+        self.assertFalse(self.screen.taps)
+
+    def test_idle_crop_cannot_authorize_input_or_clear_deferred_job(self):
+        self.poll(1, 3)
+        self.assertEqual(len(self.screen.reads), 2)
+        job = self.pilot.pending = object()
+        self.pilot.next_read = 0
+        with patch('controller.time.perf_counter', lambda: self.screen.elapsed):
+            self.pilot.monitor(expected=job)
+        self.assertEqual(len(self.screen.reads), 3)
+        self.pilot.pending = None
+        self.poll(1, 2)
+        count = len(self.screen.reads)
+        self.play(lambda _: ('skills', 1))
+        self.assertGreater(len(self.screen.reads), count)
+        self.assertEqual(len(self.screen.taps), 1)
+
+    def test_bright_background_needs_no_digit_scan(self):
+        samples = []
+        def bright(x, y):
+            samples.append((x, y))
+            return (240, 240, 240)
+        self.assertFalse(countdown(bright))
+        self.assertEqual(len(samples), 4)
 
     def test_silent_recorder_and_missing_panel_detect_gap_within_two_polls(self):
         self.play(lambda frame: (None, 2))

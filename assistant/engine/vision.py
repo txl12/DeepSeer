@@ -101,15 +101,24 @@ def draft_observation(phase, text):
         return None
     if len(raw)>80 or phase not in VERIFIED_DRAFT_QUESTIONS:
         return None
+    # Broader local diagnostics, restricted to a short Chinese modal question.
+    # Never record accounts, URLs, western identifiers or arbitrary paragraphs.
+    if (not re.fullmatch(r'[\u4e00-\u9fff0-9,，。.!?！？:：、()（）《》“”]+',raw)
+            or re.search(r'\d{4,}',raw)
+            or not any(k in raw for k in ('确认','确定','是否','精灵','选择','禁止','禁用','首发','出战','继续','吗','?'))):
+        return None
+    return raw
+
+
+def draft_question(phase, text):
+    # Diagnostic observations never become automatic click authority.
+    raw = draft_observation(phase,text)
+    if not raw or phase not in VERIFIED_DRAFT_QUESTIONS:
+        return None
     if {'ban':'禁用','starter':'首发','lineup':'出战'}[phase] not in raw:
         return None
     if not any(k in raw for k in ('确认','确定','是否')):
         return None
-    return raw
-
-def draft_question(phase, text):
-    # Only a separately verified exact phrase is ever allowed.
-    raw = draft_observation(phase,text)
     return raw if raw in VERIFIED_DRAFT_QUESTIONS.get(phase, ()) else None
 
 
@@ -304,6 +313,73 @@ def result_dialog(view, image, rgb, winner):
     if not single_line((10, 355, 1590, 546), scale, message, (799, 453)):
         return None
     return single_line((685, 575, 915, 648), 2, '确认', (799, 609))
+
+
+# A user-provided practice screenshot (2026-12-30 08:22:25) proved this
+# exact single-button notification after the ban timer expired. It is NOT
+# the ordinary two-button confirmation and is never allowed as one.
+_TIMEOUT_BAN = '你由于超时没有禁用对方精灵，我们随机帮你选择了禁用!'
+_TIMEOUT_TITLE = (750,260,850,315)
+_TIMEOUT_BODY = (10,355,1590,546)
+_TIMEOUT_BUTTON = (745,580,855,640)
+
+# Small glyph and spacing samples from the dimmed "首发" heading.
+# Caller must independently verify the practice BP and starter stage.
+_STARTER_LIGHT = ((739,183),(748,183),(760,183),(784,186),(739,189),(751,189),
+                  (760,189),(781,192),(793,192),(748,195),(760,195),(775,198),
+                  (742,201),(754,201),(787,201),(739,207),(751,207))
+_STARTER_DARK = ((767,181),(787,181),(765,189),(769,189),(767,191),(765,193),
+                 (769,195),(767,199),(797,199),(769,201),(797,201),(767,203),
+                 (797,203))
+
+
+def timeout_draft_geometry(rgb):
+    """Recognize only the single-central-button overlay, not authorization."""
+    def near(x,y,color):
+        return all(abs(a-b)<=16 for a,b in zip(rgb(x,y),color))
+    try:
+        if not (all(near(x,y,(145,170,231)) for x in (15,400,1200,1580) for y in (340,557))
+                and all(near(x,447,(236,242,250)) for x in (15,1580))
+                and all(near(x,606,(57,85,151)) for x in (730,745,849,869))):
+            return False
+        # Neither outside-button position may carry another blue action.
+        for x in (635,700,900,967):
+            r,g,b=rgb(x,606)
+            if b>110 and b-r>=50 and b-g>=28:
+                return False
+        return True
+    except (TypeError,ValueError,IndexError,KeyError):
+        return False
+
+
+def timeout_draft_dialog(view, image, rgb, phase):
+    """Recognize the exact recorded ban-timeout acknowledgement on starter."""
+    if phase!='starter' or not timeout_draft_geometry(rgb):
+        return None
+    def gray(p):
+        r,g,b=rgb(*p)
+        return (299*r+587*g+114*b)/1000
+    try:
+        if (sum(gray(p)>=76 for p in _STARTER_LIGHT)<15
+                or sum(gray(p)<=62 for p in _STARTER_DARK)<11):
+            return None
+    except (TypeError,ValueError,IndexError,KeyError):
+        return None
+
+    def exact(box,scale,threshold,word,center,tol):
+        rows=view.read(image,box,scale,threshold,preserve_text=True)
+        if len(rows)!=1:return None
+        raw,xy=rows[0]
+        if (not isinstance(raw,str) or not _inside(xy,box)
+                or any(abs(a-b)>tol for a,b in zip(xy,center))):
+            return None
+        normalized=''.join(unicodedata.normalize('NFKC',raw).split())
+        expected=''.join(unicodedata.normalize('NFKC',word).split())
+        return xy if normalized==expected else None
+
+    if not exact(_TIMEOUT_TITLE,2,180,'提示',(800,286),15):return None
+    if not exact(_TIMEOUT_BODY,1,188,_TIMEOUT_BAN,(792,454),22):return None
+    return exact(_TIMEOUT_BUTTON,3,200,'确认',(799,609),12)
 
 
 def medicine(lines, item_id):

@@ -10,7 +10,7 @@ from action_reload import Halt, DraftNotice, BlockedInput, MouseBusy, ReloadGate
 # A staged input generation has its own imports. The inference process keeps
 # the original modules, session, input thread and C# protocol bindings.
 if __package__:
-    from .occlusion import occluded
+    from .occlusion import fold_draft_panel, occluded
     from .autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
     from .medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
     from .seer_catalog import load_fifths
@@ -20,7 +20,7 @@ if __package__:
                         practice_label, ranked_button, ranked_label, result_dialog, result_panel, visible_round)
     from . import vision
 else:
-    from occlusion import occluded
+    from occlusion import fold_draft_panel, occluded
     from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
     from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
     from seer_catalog import load_fifths
@@ -1245,7 +1245,19 @@ class Desktop:
         self.view = View()
         self.medicine_cache = load_cache(Path(__file__).resolve().parents[1] / '.autobattle' / 'medicine-icons.json')
         self.notice = GapNotice(u)
-        self.cover_probe = lambda bound: occluded(bound[0], self.notice.hwnd)
+        self.next_fold = 0
+        self.cover_probe = self.check_cover
+
+    def check_cover(self, bound):
+        if not occluded(bound[0], self.notice.hwnd):
+            return False
+        # An expanded WinForms draft panel can be taller than the free space
+        # above the game. Discard the frame even if minimization succeeds.
+        now = time.monotonic()
+        if self.mouse and now >= self.next_fold and self.target() == bound:
+            self.next_fold = now + 2
+            fold_draft_panel(bound[0])
+        return True
 
     def down(self, vk):
         # Pause samples F8 once to discard pre-pause edges. A new short press

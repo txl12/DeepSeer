@@ -51,6 +51,43 @@ class Occlusion(unittest.TestCase):
         self.u.GetWindow.assert_not_called()
         self.u.GetWindowRect.assert_not_called()
 
+    def draft_host(self):
+        u = self.u
+        self.rect = (-505, 19, -192, 235)
+        u.GetWindowRect.side_effect = lambda h, p: fill(
+            p, w.RECT, (-1808, 19, -192, 958) if h == GAME else self.rect)
+        u.GetClassNameW.side_effect = lambda h, s, n: setattr(s, 'value', 'WindowsForms10.Window.8') or 23
+        u.GetWindowTextW.side_effect = lambda h, s, n: setattr(s, 'value', 'DeepSeer V1.5-test') or 18
+        u.GetForegroundWindow.return_value = GAME
+        parent = patch.object(o, '_assistant_parent', return_value=os.getpid())
+        self.addCleanup(parent.stop)
+        return parent.start()
+
+    def test_fold_never_bypasses_cover(self):
+        self.draft_host()
+        self.assertTrue(o.fold_draft_panel(GAME))
+        self.u.ShowWindowAsync.assert_called_once_with(OVERLAY, 7)
+        self.assertTrue(o.occluded(GAME))
+        self.u.IsIconic.side_effect = lambda h: h == OVERLAY
+        self.assertFalse(o.occluded(GAME))
+
+    def test_fold_refuses_wrong_host_focus_title_or_geometry(self):
+        parent = self.draft_host()
+        parent.return_value = None
+        self.assertFalse(o.fold_draft_panel(GAME))
+        parent.return_value = os.getpid()+1
+        self.assertFalse(o.fold_draft_panel(GAME))
+        parent.return_value = os.getpid()
+        self.u.GetForegroundWindow.side_effect = [GAME, OVERLAY]
+        self.assertFalse(o.fold_draft_panel(GAME))
+        self.u.GetForegroundWindow.side_effect = None
+        self.rect = (-505, 19, -192, 234)
+        self.assertFalse(o.fold_draft_panel(GAME))
+        self.rect = (-505, 19, -192, 235)
+        self.u.GetWindowTextW.side_effect = lambda *_: 0
+        self.assertFalse(o.fold_draft_panel(GAME))
+        self.u.ShowWindowAsync.assert_not_called()
+
     def test_negative_origin_edge_and_one_pixel_overlap(self):
         self.rect = (-200, 51, 200, 52)
         self.assertFalse(o.occluded(GAME))

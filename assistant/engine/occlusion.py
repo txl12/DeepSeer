@@ -3,6 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 from functools import lru_cache
 import os
+from pathlib import Path
 
 
 GW_HWNDNEXT = 2
@@ -49,6 +50,69 @@ def _own_notice(user, hwnd, rect, origin):
             and user.GetWindowThreadProcessId(hwnd, c.byref(pid)) and pid.value == os.getpid()
             and user.GetClassNameW(hwnd, cls, len(cls)) and cls.value.upper() == 'STATIC'
             and user.GetWindowLongW(hwnd, GWL_EXSTYLE) & NOTICE_FLAGS == NOTICE_FLAGS)
+
+
+def _assistant_parent():
+    """Only the packaged inference worker may fold its own WinForms host."""
+    pid = os.getppid()
+    if not pid:
+        return None
+    kernel = c.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    proc = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if proc:
+        try:
+            buf = c.create_unicode_buffer(32768)
+            size = w.DWORD(len(buf))
+            expected = Path(__file__).resolve().parents[1] / 'app' / 'SeerAssistant.exe'
+            if (kernel.QueryFullProcessImageNameW(proc, 0, buf, c.byref(size))
+                    and Path(buf.value).resolve(strict=True) == expected):
+                return pid
+        finally:
+            kernel.CloseHandle(proc)
+    return None
+
+
+def fold_draft_panel(game):
+    """Minimize the attached draft window without activating it. Never certify a frame."""
+    try:
+        user, dwm = _apis()
+        user.GetForegroundWindow.restype = w.HWND
+        user.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
+        user.ShowWindowAsync.argtypes = [w.HWND, c.c_int]
+        if not game or user.GetForegroundWindow() != game:
+            return False
+        parent = _assistant_parent()
+        frame = w.RECT()
+        if not parent or not user.GetWindowRect(game, c.byref(frame)):
+            return False
+        panel = user.GetTopWindow(None)
+        seen = set()
+        while panel and panel != game and panel not in seen and len(seen) < 4096:
+            seen.add(panel)
+            pid = w.DWORD()
+            if (user.GetWindowThreadProcessId(panel, c.byref(pid)) and pid.value == parent
+                    and user.IsWindowVisible(panel) and not user.IsIconic(panel)):
+                rect = w.RECT()
+                cls, title = c.create_unicode_buffer(128), c.create_unicode_buffer(128)
+                if (user.GetWindowRect(panel, c.byref(rect))
+                        and (rect.left, rect.top, rect.right, rect.bottom)
+                        == (frame.right - 313, frame.top, frame.right, frame.top + 216)
+                        and user.GetClassNameW(panel, cls, len(cls))
+                        and cls.value.startswith('WindowsForms10.Window.')
+                        and user.GetWindowTextW(panel, title, len(title))
+                        and title.value.startswith('DeepSeer V1.5-')
+                        and not _cloaked(dwm, panel)
+                        and user.GetForegroundWindow() == game
+                        and user.GetWindowThreadProcessId(panel, c.byref(pid)) and pid.value == parent):
+                    return bool(user.ShowWindowAsync(panel, 7))  # SW_SHOWMINNOACTIVE
+            panel = user.GetWindow(panel, GW_HWNDNEXT)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return False
 
 
 def occluded(hwnd, ignored=None):

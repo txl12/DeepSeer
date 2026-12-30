@@ -565,6 +565,7 @@ class Pilot:
             if not self.ranked_loop and (not manual or (self.practice_panel and self.manual_first)):
                 self.practice_bid = bid
             self.queued_until = 0
+            self.next_notice_check = 0  # The first in-match prompt can appear immediately.
             if not self.paused:
                 self.note('已收到手动开局数据' if manual else f'已收到{self.match_name}第 {len(self.finished) + 1} 局数据')
         if self.session is not None:
@@ -809,10 +810,9 @@ class Pilot:
         if self.queue_limit:
             self.note(f'{self.match_name}匹配已发送 {self.queue_claims}/{self.queue_limit}，等待回执')
 
-    def poll_ranked_closed(self):
-        """Only an outstanding ranked request owns this pre-draft prompt."""
-        dismiss = getattr(self.desk, 'dismiss_ranked_closed', None)
-        if not self.ranked_loop or not self.queue_claims or not dismiss:
+    def poll_queue_notice(self):
+        """Observe only the outstanding queue. Practice recovery is read-only."""
+        if not self.queue_claims:
             return
         now = time.perf_counter()
         if now < self.next_notice_check:
@@ -835,7 +835,15 @@ class Pilot:
         lobby = False
         try:
             verify()
-            lobby = dismiss(verify, claim)
+            if self.ranked_loop:
+                dismiss = getattr(self.desk, 'dismiss_ranked_closed', None)
+                if dismiss:
+                    lobby = dismiss(verify, claim)
+            else:
+                observe = getattr(self.desk, 'practice_queue_notice', None)
+                if observe and observe(verify):
+                    verify()
+                    self.note('练习赛被精灵状态恢复提示挡住，等待人工决定，不自动确认或重排')
         except MouseBusy as reason:
             self.defer_mouse(reason)
         except BlockedInput as reason:
@@ -961,7 +969,7 @@ class Pilot:
                 self.stop.set()
                 self.note('未收到匹配回执，停止托管，不重复点击')
             else:
-                self.poll_ranked_closed()
+                self.poll_queue_notice()
             return
         if self.poll_notice():
             return
@@ -1628,6 +1636,16 @@ class Desktop:
                     guard()
         self.tap((1398, 645), guard, claim)
         note(f'已点击{name}匹配，等待选人数据')
+        return True
+
+    def practice_queue_notice(self, guard):
+        for attempt in range(2):
+            if attempt:
+                time.sleep(.16)
+            image = self.frame(guard)
+            if not vision.restore_prompt_visible(self.view, image, pixels(image)):
+                return False
+            guard()
         return True
 
     def dismiss_ranked_closed(self, guard, claim):

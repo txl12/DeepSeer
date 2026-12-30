@@ -403,6 +403,36 @@ _TIMEOUT_BAN = '你由于超时没有禁用对方精灵，我们随机帮你选�
 _TIMEOUT_TITLE = (750,260,850,315)
 _TIMEOUT_BODY = (10,355,1590,546)
 _TIMEOUT_BUTTON = (745,580,855,640)
+_QUEUE_CHOICES = (542, 562, 1060, 666)
+
+
+def restore_prompt_visible(view, image, rgb):
+    """Diagnostic only. Never return a target or infer the cost of recovery."""
+    if not draft_dialog(rgb):
+        return False
+
+    def read(box, threshold=None):
+        rows = view.read(image, box, 2, threshold, preserve_text=True)
+        return [(''.join(unicodedata.normalize('NFKC', raw).split()), xy) for raw, xy in rows]
+
+    def near(row, text, x, y):
+        word, point = row
+        return (word == text and _inside(point, _QUEUE_CHOICES)
+                and abs(point[0] - x) <= 12 and abs(point[1] - y) <= 12)
+
+    body = read(_TIMEOUT_BODY)
+    if (len(body) < 2 or body[0][0] != '以下精灵未满状态,是否立即恢复?'
+            or any(not _inside(xy, _TIMEOUT_BODY) for _, xy in body)
+            or any(term in word for word, _ in body for term in _DRAFT_VETO if term != '恢复')):
+        return False
+    title = read(_TIMEOUT_TITLE, 200)
+    choices = read(_QUEUE_CHOICES)
+    # The two captions bob independently. OCR may emit the right one first.
+    if len(choices) != 2 or any(not _inside(xy, _QUEUE_CHOICES) for _, xy in choices):
+        return False
+    choices.sort(key=lambda row: row[1][0])
+    return (len(title) == 1 and title[0][0] == '提示' and _inside(title[0][1], _TIMEOUT_TITLE)
+            and near(choices[0], '取消', 695, 609) and near(choices[1], '确认', 903, 609))
 
 # Small glyph and spacing samples from the dimmed "首发" heading.
 # Caller must independently verify the practice BP and starter stage.

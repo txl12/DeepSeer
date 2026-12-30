@@ -145,7 +145,38 @@ def historical_gap(field, history):
     return positive(recorded) and recorded == turn
 
 
-def current_valid(live, history=()):
+def _skill_state_gap(live, missing, history):
+    """Check two known recorder omissions without synthesizing combat state."""
+    player, enemy = live['current']['player'], live['current']['enemy']
+    if (not positive(player.get('hp')) or not positive(enemy.get('hp'))
+            or not isinstance(player.get('statuses'), list)
+            or any('state_source' in rec for rec in history)):
+        return False
+    pending = live.get('pending_switches')
+    if live['trigger'] == 'turn_end':
+        if (missing != {'player.stages', 'enemy.stages'} or pending
+                or player.get('stages') is not None or enemy.get('stages') is not None
+                or not isinstance(enemy.get('statuses'), list)):
+            return False
+    elif live['trigger'] == 'switch':
+        if (missing != {'enemy.stages', 'enemy.statuses'}
+                or enemy.get('stages') is not None or enemy.get('statuses') is not None
+                or not isinstance(player.get('stages'), (dict, list))
+                or not isinstance(pending, list) or len(pending) != 1
+                or pending[0].get('side') != 'enemy'
+                or not positive(pending[0].get('to_pet_id'))
+                or pending[0]['to_pet_id'] != enemy['pet_id']):
+            return False
+    else:
+        return False
+    skills = player.get('skills')
+    return (isinstance(skills, list) and len(skills) == 5
+            and all(positive(s.get('id')) and type(s.get('pp')) is int
+                    and 0 <= s['pp'] <= 255 for s in skills)
+            and len({s['id'] for s in skills}) == 5)
+
+
+def current_valid(live, history=(), *, skill=False):
     # A historical gap stays flagged in later full snapshots. Permit it only
     # with complete current evidence. After a confirmed KO switch the recorder
     # omits two status fields until settlement; do not infer any extra moves.
@@ -161,7 +192,8 @@ def current_valid(live, history=()):
                    any(x.get('side') == 'player' and x.get('to_pet_id') == active
                        for x in live.get('pending_switches', [])))
     if missing and not (replacement and missing <= {'player.stages', 'player.statuses'}):
-        return False
+        if not skill or not _skill_state_gap(live, missing, history):
+            return False
     for side in ('player', 'enemy'):
         pet = live['current'][side]
         if (not positive(pet['pet_id']) or not positive(pet.get('max_hp'))
@@ -284,15 +316,17 @@ def battle_plan(battle, result, *, pp_caps=None, reasons=None):
             or live['trigger'] not in ('battle_begin', 'turn_end', 'decision', 'switch')
             or 'visible_actions' in live):
         return reject('对局、回合或快照来源不符')
-    if not current_valid(live, battle['turns']):
+    best = result['top'][0]
+    kind = best['action_type']
+    # A missing stat must never authorize a switch or an item. Skills still
+    # require both legal-action lists, a verified team, a slot and usable PP.
+    if not current_valid(live, battle['turns'], skill=phase == 'fight' and kind == 'skill'):
         return reject('当前精灵状态不完整或有未识别的缺失字段')
     player = live['current']['player']
     team = team_slots(battle)
     # Distinguish no remaining reserves from an inconsistent roster.
     if team is None:
         return reject('队伍顺序或体力不一致')
-    best = result['top'][0]
-    kind = best['action_type']
     if kind not in FIELDS or (phase == 'replace' and kind != 'switch'):
         return None
     target = best[FIELDS[kind]]

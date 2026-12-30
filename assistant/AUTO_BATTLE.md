@@ -12,6 +12,9 @@
 | --- | --- |
 | `Watch-Window.cmd` | 只读监听 60 秒。可在命令行指定 1 到 300 秒，例如 `Watch-Window.cmd 10` |
 | `启动助手.bat` | 普通建议模式，使用服务器回合号显示建议，不执行操作 |
+| `Control-Panel.cmd` | 首局手动开始，自动出招和自动下一局默认均关闭，可分别勾选 |
+| `Practice-Panel.cmd` | 打开面板，两个开关默认开启，识别到练习赛后尝试匹配首局 |
+| `Practice-Panel.cmd manual` | 打开面板，两个开关默认开启，首局由玩家手动开始练习赛 |
 | `AutoBattle-1600.cmd watch` | 手动开局，助手在收到本局建议后操作鼠标 |
 | `AutoBattle-1600.cmd` 或带参数 `practice` | 尝试一次练习赛匹配。无法确认点击位置时取消匹配 |
 | 双击 `Practice-Loop.cmd` 或运行 `AutoBattle-1600.cmd loop` | 连续匹配练习赛，按 F9 暂停。不会切换到排位赛 |
@@ -19,14 +22,14 @@
 
 只读监听可以单独运行。它检查游戏窗口句柄、前后台、客户区尺寸和系统响应标记，分别汇总历史日志及监听期间新增的操作和回执。不启动游戏、助手或匹配，不发送输入。窗口可响应不能证明游戏收到了某个操作。
 
-建议先启动助手，等小窗就绪再登录游戏。已进入竞技池后才重启助手可能错过己方 12 只精灵的名单，届时需手动选人。请让“赛尔号”Unity 客户端保持前台，游戏内容区为 1600×900。按 **F9** 暂停，失焦也会暂停。回到原游戏窗口后按住 **F8** 片刻恢复，对局中等待下一条新建议。单局模式在本局结束、断线或切换对局后停止。
+建议先启动助手，等小窗就绪再登录游戏。已进入竞技池后才重启助手可能错过己方 12 只精灵的名单，届时需手动选人。请让“赛尔号”Unity 客户端保持前台，游戏内容区为 1600×900。按 **F9** 明确暂停。切走游戏会暂停输入，练习赛面板在原窗口重新获得焦点后可能自动恢复。回到原游戏窗口后按住 **F8** 片刻恢复，对局中等待下一条新建议。单局模式在本局结束、断线或切换对局后停止。
 
 ## 连续练习赛
 
-只有 `Practice-Loop.cmd` 和 `AutoBattle-1600.cmd loop` 会续局。进入练习赛大厅后，助手核对竞技池、练习赛标识、按钮文字和开放时间。若出现排位按钮，助手暂停。直接双击 `AutoBattle-1600.cmd` 仍只尝试匹配一局。
+勾选面板的“自动下一局”，或使用 `Practice-Loop.cmd` 或 `AutoBattle-1600.cmd loop` 可以续局。关闭“自动出招”不会自动取消续局。进入练习赛大厅后，助手核对竞技池、练习赛标识、按钮文字和开放时间。若出现排位按钮，助手暂停。直接双击 `AutoBattle-1600.cmd` 仍只尝试匹配一局。
 
 1. 每次点击匹配后，助手会等待选人或战斗数据，最长 **150 秒**。超时未收到回执、通信中断或局号不符时，助手停止连续练习，不会重复点击匹配。停止后需重新启动，F8 只能恢复暂停。
-2. 对局结束时，助手先核对当前局号、结算快照和助手返回的结束事件。只有连续两帧的结果页面与继续按钮位置一致时才点击，每种已识别页面最多点击一次。额外的结算弹窗只在单个确认按钮和“恭喜你获得了胜利”或“很遗憾，你战败了”与本局结果一致时通过。平局提示及其他弹窗请手动处理。
+2. 对局结束时，助手先核对当前局号、结算快照和助手返回的结束事件。只有连续两帧的结果页面与继续按钮位置一致时才点击，同一页面停留至少 1.2 秒且胜负、按钮位置仍一致时，最多重试一次。额外的结算弹窗只在单个确认按钮和“恭喜你获得了胜利”或“很遗憾，你战败了”与本局结果一致时通过。平局提示及其他弹窗请手动处理。
 3. 结算后 **45 秒**内未确认返回练习赛大厅，助手会暂停。检查画面后，在同一窗口按 F8 重试。确认回到大厅后，助手会再次核验练习赛按钮，再开始下一局。
 
 ## 如何核对操作
@@ -68,11 +71,11 @@ foreach ($file in 'engine/policy.py','engine/reviewer.py','app/worker.py') {
 }
 python -m pip install --no-user --only-binary=:all: --python-version 3.12 --target (Join-Path $package '.vision312') -r assistant\requirements-vision.txt
 if ($LASTEXITCODE -ne 0) { throw '识别组件未装好' }
-foreach ($name in 'advise','autobattle','controller','vision','policy','reviewer','check_mouse') {
+foreach ($name in 'advise','autobattle','controller','control_panel','panel_info','medicine_icons','vision','policy','reviewer','check_mouse') {
     Copy-Item -LiteralPath "assistant\engine\$name.py" -Destination (Join-Path $package 'engine')
 }
 Copy-Item -LiteralPath assistant\app\worker.py -Destination (Join-Path $package 'app')
-Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Watch-Window.cmd,assistant\AUTO_BATTLE.md -Destination $package
+Copy-Item -LiteralPath assistant\AutoBattle-1600.cmd,assistant\Practice-Loop.cmd,assistant\Practice-Panel.cmd,assistant\Control-Panel.cmd,assistant\Watch-Window.cmd,assistant\AUTO_BATTLE.md -Destination $package
 ```
 ## 2026-12-30: 焦点恢复与练习赛专用面板
 

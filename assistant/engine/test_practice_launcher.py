@@ -29,6 +29,7 @@ class PracticeLauncher(unittest.TestCase):
     def test_loop_and_existing_modes_start_once_only(self):
         caps = {38319: 0}
         for mode, queue in [('practice-loop', 'practice-loop'), ('practice-match', 'practice-match'),
+                            ('ranked-loop', 'ranked-loop'),
                             ('sports-match', 'sports-match'), ('sports', False), ('panel', 'panel'),
                             ('practice-panel', 'practice-panel'), ('practice-panel-manual', 'practice-panel-manual')]:
             with self.subTest(mode=mode):
@@ -40,7 +41,7 @@ class PracticeLauncher(unittest.TestCase):
                 self.pilot.assert_called_once_with(self.root, queue_match=queue, pp_caps=caps)
 
     def test_invalid_or_expired_requests_never_enable_a_loop(self):
-        for mode in ('loop', 'ranked-loop', 'sports-loop', 'practice-loop\nranked',
+        for mode in ('loop', 'ranked-loops', 'sports-loop', 'practice-loop\nranked',
                      'practice-loop'.ljust(32) + 'ranked'):
             self.request.write_text(mode, encoding='ascii')
             self.assertIsNone(start_auto(self.args))
@@ -84,13 +85,25 @@ class PracticeLauncher(unittest.TestCase):
         self.assertIn('set "DEEPSEER_AUTOPLAY="', before_start)
         self.assertIn('if [%1]==[] set "DEEPSEER_AUTOPLAY=practice-match"', before_start)
         options = re.findall(r'if /I "%~1"=="([\w-]+)" set "DEEPSEER_AUTOPLAY=([\w-]+)"', before_start)
-        self.assertEqual(dict(options), dict(panel='panel', practice='practice-match', loop='practice-loop',
-                                             watch='sports', ranked='sports-match', **{'practice-panel':'practice-panel','practice-panel-manual':'practice-panel-manual'}))
+        self.assertEqual(dict(options), {
+            'panel': 'panel', 'practice': 'practice-match', 'loop': 'practice-loop',
+            'watch': 'sports', 'ranked': 'sports-match', 'ranked-loop': 'ranked-loop',
+            'practice-panel': 'practice-panel', 'practice-panel-manual': 'practice-panel-manual',
+        })
         self.assertIn('if not defined DEEPSEER_AUTOPLAY goto usage', before_start)
         self.assertIn('exit /b 2', cmd.split(':usage\n', 1)[1].split(':missing\n', 1)[0])
         wrapper = (base / 'Practice-Loop.cmd').read_text(encoding='ascii')
         self.assertIn('if not [%1]==[]', wrapper)
         self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" loop')
+
+    def test_ranked_loop_has_a_separate_explicit_entry_and_warning(self):
+        base = Path(__file__).resolve().parents[1]
+        wrapper = (base / 'Ranked-Loop.cmd').read_text(encoding='ascii')
+        self.assertIn('if not [%1]==[]', wrapper)
+        self.assertEqual(wrapper.strip().splitlines()[-1], '"%~dp0AutoBattle-1600.cmd" ranked-loop')
+        cmd = (base / 'AutoBattle-1600.cmd').read_text(encoding='ascii')
+        before_marker = cmd.split('> ".autobattle\\run-once"', 1)[0]
+        self.assertIn('Continuous ranked matches affect your rank. F9 pauses.', before_marker)
 
 
 if __name__ == '__main__':

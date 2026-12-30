@@ -6,6 +6,7 @@ if [%1]==[] set "DEEPSEER_AUTOPLAY=practice-match"
 if /I "%~1"=="practice" set "DEEPSEER_AUTOPLAY=practice-match"
 if /I "%~1"=="loop" set "DEEPSEER_AUTOPLAY=practice-loop"
 if /I "%~1"=="ranked" set "DEEPSEER_AUTOPLAY=sports-match"
+if /I "%~1"=="ranked-loop" set "DEEPSEER_AUTOPLAY=ranked-loop"
 if /I "%~1"=="watch" set "DEEPSEER_AUTOPLAY=sports"
 if /I "%~1"=="panel" set "DEEPSEER_AUTOPLAY=panel"
 if /I "%~1"=="practice-panel" set "DEEPSEER_AUTOPLAY=practice-panel"
@@ -38,6 +39,8 @@ if not errorlevel 1 (
 )
 if "%DEEPSEER_AUTOPLAY%"=="practice-loop" (
     echo Practice matches only. F9 pauses. F8 resumes in the same window.
+) else if "%DEEPSEER_AUTOPLAY%"=="ranked-loop" (
+    echo WARNING: Continuous ranked matches affect your rank. F9 pauses. F8 resumes in the same window.
 ) else if "%DEEPSEER_AUTOPLAY%"=="panel" (
     echo Manual first match. Both controls start off. F9 pauses, F8 resumes.
 ) else if "%DEEPSEER_AUTOPLAY%"=="practice-panel" (
@@ -56,7 +59,7 @@ start "" /wait "%~dp0app\SeerAssistant.exe"
 if exist ".autobattle\run-once" del ".autobattle\run-once"
 exit /b
 :usage
-echo Usage: AutoBattle-1600.cmd [panel ^| practice-panel ^| practice-panel-manual ^| practice ^| loop ^| watch ^| ranked]
+echo Usage: AutoBattle-1600.cmd [panel ^| practice-panel ^| practice-panel-manual ^| practice ^| loop ^| watch ^| ranked ^| ranked-loop]
 exit /b 2
 :missing
 echo Place this launcher in the patched DeepSeer release folder.

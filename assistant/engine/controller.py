@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from autobattle import DRAFT, RoundSync, display_round, plan_for, receipt
+from medicine_icons import RECOMMENDED, TAB_X, medicine_tab, tab_point, locate_icon, load_cache
 
 from vision import (SIZE, SKILLS, View, bar, competitive, countdown, draft_board,
                     draft_slot, medicine, draft_dialog, draft_question, draft_observation, practice_banner,
@@ -948,6 +949,7 @@ class Desktop:
         u.ClientToScreen.argtypes = [w.HWND, c.POINTER(w.POINT)]
         u.SetProcessDPIAware()
         self.view = View()
+        self.medicine_cache = load_cache(Path(__file__).resolve().parents[1] / '.autobattle' / 'medicine-icons.json')
         self.notice = GapNotice(u)
 
     def down(self, vk):
@@ -1308,40 +1310,62 @@ class Desktop:
         if bar(pixels(self.frame(guard))) == 'bench':
             note('换宠重试已达上限，未确认切换，等待新建议')
 
-    def use_item(self, plan, guard, claim, note):
-        self.tap((1500, 736), guard)
-        note('已点击道具，等待药品栏')
-        sent = 0
-        previous = None
-        for i in range(10):
-            time.sleep(.16)
-            image = self.frame(guard)
-            rgb = pixels(image)
-            if not countdown(rgb):
-                if sent:
-                    return
+    def use_item(self, plan, guard, claim, note, *, panel=None):
+        category=RECOMMENDED.get(plan.ids[0])
+        if not category:
+            note('未核实药剂类别，未发送药剂动作')
+            return
+        cache=getattr(self,'medicine_cache',None)
+        if not cache:
+            note('缺少或过期的官方药剂图标缓存，未发送药剂动作')
+            return
+        # Do not toggle an already open medicine panel back to skills.
+        image=self.frame(guard)
+        active=medicine_tab(pixels(image))
+        if not countdown(pixels(image)) or not self.same_round(image,plan,guard,note):return
+        if not active:
+            if panel!='skills' or bar(pixels(image))!='skills':
+                note('无法核实药剂栏当前状态，未发送药剂动作')
+                return
+            self.tap((1500,736),guard)
+            note('已发送打开道具栏请求，等待可识别药剂页')
+        tab_sent=False
+        previous=None
+        for _ in range(12):
+            time.sleep(.10)
+            image=self.frame(guard)
+            rgb=pixels(image)
+            if not countdown(rgb):return
+            active=medicine_tab(rgb)
+            if not active:
+                previous=None
                 continue
-            if sent and bar(rgb) in ('skills', 'bench'):
+            if active!=category:
+                if tab_sent:continue  # No repeated tab clicks.
+                labels=[]
+                # Three crops avoid OCR merging same-height tab labels.
+                for cx in TAB_X:
+                    labels.extend(self.view.read(image,(cx-102,685,cx+102,732),2,preserve_text=True))
+                xy=tab_point(labels,category)
+                stage=('tab',active,xy) if xy else None
+            else:
+                xy=locate_icon(rgb,cache,plan.ids[0],category)
+                stage=('item',active,xy) if xy else None
+            guard()
+            if (stage and previous and stage[:2]==previous[:2]
+                    and same_button(stage[2],previous[2])):
+                if not self.same_round(image,plan,guard,note):return
+                if stage[0]=='tab':
+                    self.tap(xy,guard)
+                    tab_sent=True
+                    previous=None
+                    note(f'已发送切换至 {category} 药剂页请求，等待实际页确认')
+                    continue
+                self.tap(xy,guard,claim,swipe=True)
+                note(f'已发送一次 {plan.label} 上滑（{category}页，客户区 {xy}），尚待游戏回执')
                 return
-            lines = self.view.read(image, (20, 480, 1330, 875), 2, 188 if i % 2 else None)
-            xy = medicine(lines, plan.ids[0])
-            if not xy:
-                continue
-            if sent:
-                if max(abs(a-b) for a, b in zip(xy, previous)) > 15:
-                    return
-                if not self.same_round(image, plan, guard, note):
-                    return
-            if not countdown(pixels(self.frame(guard))):
-                return
-            self.tap(xy, guard, claim if not sent else None, swipe=True)
-            note(('重试一次 · ' if sent else '') + f'已上滑 {plan.label}，等待回执')
-            if sent:
-                return
-            sent, previous = 1, xy
-            time.sleep(.6)
-        if not sent:
-            note('未定位到唯一的对应药品，未滑动')
+            previous=stage
+        note(f'未在两帧核实 {category} 页唯一官方图标，未发送药剂动作')
 
     def play(self, plan, guard, claim, note):
         if plan.phase in DRAFT:
@@ -1349,6 +1373,8 @@ class Desktop:
 
         def menu(image):
             rgb = pixels(image)
+            if medicine_tab(rgb) and countdown(rgb):
+                return 'medicine'
             panel = bar(rgb)
             if panel in ('skills', 'bench'):
                 return panel
@@ -1362,6 +1388,25 @@ class Desktop:
         panel = self.ready_turn(plan, guard, menu, note)
         if not panel:
             return
+        # A failed item can leave the medicine tray open into the next turn.
+        # Never mistake its generic blue controls for the skill bar.
+        if plan.kind == 'skill' and panel == 'medicine':
+            image = self.frame(guard)
+            rgb = pixels(image)
+            if not medicine_tab(rgb) or not countdown(rgb) or not self.same_round(image, plan, guard, note):
+                return
+            labels = self.view.read(image, (1320, 700, 1442, 780), 2, preserve_text=True)
+            hits = [xy for t, xy in labels if ''.join(t.split()) == '战斗'
+                    and 1320 <= xy[0] < 1442 and 700 <= xy[1] < 780]
+            if len(hits) != 1:
+                note('药剂栏尚未关闭，未发送技能')
+                return
+            self.tap(hits[0], guard)
+            panel = self.ready_turn(plan, guard,
+                                    lambda image: 'skills' if menu(image) == 'skills' else None,
+                                    note, timeout=2.0)
+            if panel != 'skills':
+                return
         if plan.kind == 'switch':
             if self.open_bench(plan, panel, guard, note):
                 self.switch_pet(plan, guard, claim, note)
@@ -1369,10 +1414,10 @@ class Desktop:
         elif plan.kind == 'skill' and panel == 'skills':
             xy = (SKILLS[plan.slots[0]-1], 794)
             self.tap(xy, guard, claim)
-        elif plan.kind == 'item' and panel == 'skills':
+        elif plan.kind == 'item' and panel in ('skills','medicine'):
             if not self.can_swipe:
                 raise BlockedInput('纯句柄无法确认药品上滑')
-            return self.use_item(plan, guard, claim, note)
+            return self.use_item(plan, guard, claim, note, panel=panel)
         else:
             raise Halt()
         note(f'已点击 {plan.label} 第 {plan.slots[0]} 格，等待回执')

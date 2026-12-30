@@ -493,9 +493,12 @@ class RetryTests(unittest.TestCase):
             self.assertTrue(d.open_bench(self.plan, 'skills', lambda: True, d.messages.append))
         self.assertEqual(d.taps, [((1380, 818), False)] * 2)
         d.taps.clear()
-        with patch('controller.countdown', return_value=True), patch('controller.bar', return_value='other'):
-            d.use_item(plan_for(*fight('item', item_id=300018)), lambda: True, d.claim, d.messages.append)
-        self.assertEqual(d.taps, [((1500, 736), False), ((360, 762), True), ((360, 762), True)])
+        d.medicine_cache={'fixture': True}
+        with patch('controller.countdown', return_value=True), patch('controller.bar', return_value='skills'), \
+             patch('controller.medicine_tab', side_effect=[None,'PP','PP']), \
+             patch('controller.locate_icon', return_value=(379,806)):
+            d.use_item(plan_for(*fight('item', item_id=300018)), lambda: True, d.claim, d.messages.append, panel='skills')
+        self.assertEqual(d.taps, [((1500, 736), False), ((379, 806), True)])
         self.assertEqual(d.claims, 1)
 
     def test_unverified_swipe_skips_drug_panel_and_allows_second_double(self, sleep):
@@ -612,11 +615,13 @@ class Layout(unittest.TestCase):
         self.assertEqual(desk.taps[-2:], [(1170, 773), (1170, 773)])
         self.assertEqual(desk.taps.count((1380, 818)), 1)
 
-        with patch('controller.countdown', return_value=True), patch.object(
-                desk, 'read', return_value=[('高级活力药剂', (362, 805))]):
+        desk.medicine_cache={'fixture': True}
+        with patch('controller.countdown', return_value=True), \
+             patch('controller.medicine_tab',return_value='PP'), \
+             patch('controller.locate_icon',return_value=(379,806)):
             desk.play(plan_for(*fight('item', item_id=300018)),
                       lambda: True, lambda: True, lambda x: None)
-        self.assertEqual(desk.swipes, [(362, 805)])
+        self.assertEqual(desk.swipes, [(379, 806)])
 
 
 if __name__ == '__main__':
